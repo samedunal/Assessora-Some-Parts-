@@ -35,8 +35,8 @@ Gerçek gönderimi kurmak için kendi seçtiğiniz SMTP sağlayıcısında hesap
 MAIL_MODE=smtp
 SMTP_HOST=smtp.saglayici.example
 SMTP_PORT=587
-SMTP_USER=hesap
-SMTP_PASSWORD=uygulama-parolasi
+SMTP_USER=your-smtp-username
+SMTP_PASSWORD=your-smtp-app-password
 MAIL_FROM=dogrulanmis-gonderici@example.com
 APP_PUBLIC_URL=https://yayindaki-uygulama.example
 CODE_SIGNING_KEY=en-az-32-karakterlik-kalici-rastgele-gizli-anahtar
