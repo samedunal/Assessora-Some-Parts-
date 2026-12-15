@@ -162,7 +162,7 @@ function Login({ kind, csrf, refresh, mailMode }: { kind: 'company' | 'candidate
                 <input id="password" type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete={companyRegister ? 'new-password' : 'current-password'} minLength={companyRegister ? 12 : undefined} maxLength={128} required />
                 {companyRegister && <small className="muted">En az 12 karakter kullanın. E-posta adresi doğrulanmadan hesap açılır.</small>}
               </>}
-              <button className="button" disabled={busy || (!company && mailMode !== 'smtp') || (company && forgotPassword && mailMode === 'disabled')}>{company ? busy ? '\u0130\u015fleniyor...' : forgotPassword ? 'S\u0131f\u0131rlama ba\u011flant\u0131s\u0131 g\u00f6nder' : companyRegister ? '\u015eirket hesab\u0131 olu\u015ftur' : 'Giri\u015f yap' : 'Do\u011frulama kodu g\u00f6nder'}</button>
+              <button className="button" disabled={busy || ((!company || forgotPassword) && mailMode === 'disabled')}>{company ? busy ? '\u0130\u015fleniyor...' : forgotPassword ? 'S\u0131f\u0131rlama ba\u011flant\u0131s\u0131 g\u00f6nder' : companyRegister ? '\u015eirket hesab\u0131 olu\u015ftur' : 'Giri\u015f yap' : 'Do\u011frulama kodu g\u00f6nder'}</button>
             </form>
 
             {company && !forgotPassword && !companyRegister && <button className="text-button" type="button" disabled={busy} onClick={() => { setForgotPassword(true); setError(''); setResetMessage(''); }}>{'\u015eifremi unuttum'}</button>}
