@@ -677,26 +677,29 @@ Yalnızca aşağıdaki JSON şemasına uygun, geçerli bir JSON nesnesi döndür
   for (const r of requirements) {
     if (r.required) totalRequired++;
     const labelLower = r.label.toLowerCase();
-    const keywords = labelLower.split(/[\s/,+-]+/).filter(k => k.length > 2);
+    // Parantez ve noktalama atılır; "node.js" gibi noktalı terimler korunur.
+    const keywords = labelLower.split(/[^\p{L}\p{N}.]+/u).map(k => k.replace(/^\.+|\.+$/g, '')).filter(k => k.length > 2);
     
     let matchedKeywords = 0;
+    let bestDistinct = 0;
     let quote = '';
     
-    // CV içinde geçen ilgili cümleleri bul
-    const sentences = cvText.split(/(?<=[.!?\n])\s+/);
+    // CV içinde geçen ilgili cümleleri bul; en çok farklı anahtar kelime içeren cümle alıntı olur
+    // Cümle sonları ve satır sonları sınırdır (PDF metni satır satır gelir).
+    const sentences = cvText.split(/(?<=[.!?])\s+|\n+/).map(x => x.trim()).filter(Boolean);
     for (const s of sentences) {
       const sLower = s.toLowerCase();
-      const hasWord = keywords.some(k => sLower.includes(k));
-      if (hasWord) {
+      const distinct = keywords.filter(k => sLower.includes(k)).length;
+      if (distinct > 0) {
         matchedKeywords++;
-        if (!quote) quote = s.trim().slice(0, 160);
+        if (distinct > bestDistinct) { bestDistinct = distinct; quote = s.trim().slice(0, 160); }
       }
     }
 
     let matchLevel: 'full' | 'partial' | 'missing' = 'missing';
     let rationale = '';
 
-    if (matchedKeywords >= 2 || (keywords.length === 1 && matchedKeywords >= 1)) {
+    if (keywords.length > 0 && (matchedKeywords >= 2 || bestDistinct >= Math.min(2, keywords.length))) {
       matchLevel = 'full';
       rationale = `Adayın CV metninde ${r.label} ile doğrudan örtüşen deneyim ve somut ifadeler tespit edildi.`;
       if (r.required) fullyMatchedRequired++;
@@ -727,6 +730,7 @@ Yalnızca aşağıdaki JSON şemasına uygun, geçerli bir JSON nesnesi döndür
   // Proje başlığı benzeri satırları ara
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (/^(projeler|projects?|proje deneyimi)\s*:?$/i.test(line)) continue; // bölüm başlığı, proje değil
     if (/(proje|project|sistem|platform|uygulama|servis|api|microservice)/i.test(line) && line.length < 80 && line.length > 5) {
       const desc = lines.slice(i + 1, i + 3).join(' ').slice(0, 180);
       extractedProjects.push({
@@ -749,9 +753,10 @@ Yalnızca aşağıdaki JSON şemasına uygun, geçerli bir JSON nesnesi döndür
   }
 
   // Beceriler
-  const extractedSkills = requirements
-    .filter((req, idx) => idx % 2 === 0 || lowerText.includes(req.label.toLowerCase()))
-    .map(r => r.label);
+  // Beceriler: yalnız CV'de tam veya kısmi kanıtı bulunan gereksinimler
+  const extractedSkills = criteriaMatches
+    .filter(m => m.match_level !== 'missing')
+    .map(m => m.requirement_label);
 
   // Genel statü hesabı
   let matchStatus: 'suitable' | 'needs_review' | 'unsuitable' = 'suitable';
@@ -763,12 +768,15 @@ Yalnızca aşağıdaki JSON şemasına uygun, geçerli bir JSON nesnesi döndür
   } else if (totalRequired > 0 && fullyMatchedRequired === 0 && partiallyMatchedRequired === 0) {
     matchStatus = 'unsuitable';
     summary = 'CV metninde pozisyonun zorunlu yetkinlik kriterlerini karşılayan yeterli kanıt bulunamadı.';
-  } else if (fullyMatchedRequired + partiallyMatchedRequired >= Math.ceil(totalRequired * 0.6)) {
+  } else if (totalRequired - fullyMatchedRequired - partiallyMatchedRequired === 0 && fullyMatchedRequired >= Math.ceil(totalRequired * 0.6)) {
     matchStatus = 'suitable';
     summary = `Adayın özgeçmişi pozisyonun zorunlu gereksinimlerinin çoğunu karşılamaktadır (${fullyMatchedRequired}/${totalRequired} tam eşleşme). Sesli mülakat aşamasına uygundur.`;
   } else {
+    const missingRequired = totalRequired - fullyMatchedRequired - partiallyMatchedRequired;
     matchStatus = 'needs_review';
-    summary = `Zorunlu yetkinliklerin bir kısmı kısmi kanıt içermektedir. Değerlendirici ekibin manuel incelemesi önerilir.`;
+    summary = missingRequired > 0
+      ? `${missingRequired} zorunlu yetkinlik için CV'de kanıt bulunamadı (${fullyMatchedRequired}/${totalRequired} tam, ${partiallyMatchedRequired} kısmi eşleşme). Eksik kanıt kesin uygunsuzluk değildir (CV-04); değerlendirici ekibin incelemesi önerilir.`
+      : `Zorunlu yetkinliklerin bir kısmı yalnız kısmi kanıt içermektedir (${fullyMatchedRequired}/${totalRequired} tam eşleşme). Değerlendirici ekibin manuel incelemesi önerilir.`;
   }
 
   return {
