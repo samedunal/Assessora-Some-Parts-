@@ -5,6 +5,8 @@ import { newId } from './security.ts';
 import { invitationHash } from './invitation.ts';
 import { analyzeCvContent, extractTextFromPdf } from './cv-analysis.ts';
 import { asciiTr, buildPdf } from './simple-pdf.ts';
+import { runSqlTask, sqlOutcomeText } from './sql-runner.ts';
+import { DEFAULT_SQL_REFERENCE } from './sql-task.ts';
 
 // Sunum demosu için seed-pdf-demo.ts verisini tamamlar ve zenginleştirir.
 // Tekrar çalıştırılabilir: eksik olanı ekler, var olanı çoğaltmaz.
@@ -416,6 +418,51 @@ export async function seedRichDemo() {
           await client.query(`UPDATE assessments SET score = $1, status = 'revised_by_human', revised_at = now() - interval '5 hours' WHERE application_id = $2 AND is_overall`, [overall, zeynep.id]);
         }
       }
+    }
+
+    // ---------- 7) Uygulamalı görevler (#2, #37): SQL planlarına beklenen çözüm; teslimler gerçek çıktıyla
+    const seededRef = `SELECT c.id, c.name, COUNT(*) AS total_orders, ROUND(AVG(o.amount), 2) AS avg_amount
+FROM customers c JOIN orders o ON o.customer_id = c.id
+WHERE o.created_at >= now() - interval '6 months'
+GROUP BY c.id, c.name
+HAVING COUNT(*) > 2 AND SUM(o.amount) > 1000;`;
+    await client.query(`UPDATE interview_plans SET task_template = task_template || jsonb_build_object('reference_sql', CASE WHEN task_template->>'instructions' LIKE '%1000 TL%' THEN $1::text ELSE $2::text END)
+      WHERE organization_id = $3 AND task_template->>'task_type' = 'sql' AND NOT (task_template ? 'reference_sql')`, [seededRef, DEFAULT_SQL_REFERENCE, orgId]);
+    const subs = (await client.query<{ id: string; task_type: string; code_content: string; ref: string | null }>(`
+      SELECT ts.id, ts.task_type, ts.code_content, (SELECT ip.task_template->>'reference_sql' FROM interview_plans ip
+        WHERE ip.position_id = a.position_id AND ip.position_version = a.position_version ORDER BY ip.created_at DESC LIMIT 1) AS ref
+      FROM task_submissions ts JOIN applications a ON a.id = ts.application_id WHERE a.organization_id = $1`, [orgId])).rows;
+    for (const sub of subs) {
+      const output: string | null = sub.task_type === 'sql'
+        ? sqlOutcomeText(await runSqlTask(sub.code_content, sub.ref), { showCheck: true })
+        : null;
+      await client.query('UPDATE task_submissions SET execution_output = $1 WHERE id = $2', [output, sub.id]);
+    }
+
+    // ---------- 8) KVKK rızası, gönüllü eşitlik beyanı, yayımlanmış geri bildirim ve örnek veri talebi (#42, #43, #72)
+    await client.query(`UPDATE candidates c SET consent_version = '2026-12', consent_at = a.created_at + interval '5 minutes'
+      FROM applications a WHERE a.candidate_id = c.id AND a.organization_id = $1 AND c.consent_version IS NULL`, [orgId]);
+    // Kurgusal demo beyanları (aday adlarından türetilmez; sabit sıra ile dağıtılır).
+    const genders = ['female', 'male', 'female', 'male', 'unspecified', 'female', 'male', 'male', 'female', 'other'];
+    const ages = ['25-34', '25-34', '18-24', '35-44', '25-34', '25-34', '35-44', '18-24', '25-34', 'unspecified'];
+    const cands = (await client.query<{ id: string }>(`SELECT DISTINCT c.id, c.email FROM candidates c JOIN applications a ON a.candidate_id = c.id
+      WHERE a.organization_id = $1 ORDER BY c.email`, [orgId])).rows;
+    for (const [i, c] of cands.entries()) {
+      await client.query(`INSERT INTO candidate_demographics (candidate_id, gender, age_band) VALUES ($1, $2, $3) ON CONFLICT (candidate_id) DO NOTHING`,
+        [c.id, genders[i % genders.length], ages[i % ages.length]]);
+    }
+    const ayse = (await client.query<{ id: string }>(`SELECT a.id FROM applications a JOIN candidates c ON c.id = a.candidate_id
+      WHERE a.organization_id = $1 AND lower(c.email) = 'ayse.yilmaz@example.com' LIMIT 1`, [orgId])).rows[0];
+    if (ayse) {
+      await client.query(`UPDATE applications SET feedback_published_at = now() - interval '20 hours', feedback_published_by = $1,
+        feedback_note = 'Görüşmedeki yapılandırılmış ve açık anlatımınız için teşekkür ederiz. Sonraki aşama hakkında bu hafta içinde bilgilendirileceksiniz.'
+        WHERE id = $2 AND feedback_published_at IS NULL`, [recruiter, ayse.id]);
+    }
+    const mert = (await client.query<{ id: string }>(`SELECT c.id FROM candidates c JOIN applications a ON a.candidate_id = c.id
+      WHERE a.organization_id = $1 AND a.candidate_name = 'Mert Kaya' LIMIT 1`, [orgId])).rows[0];
+    if (mert && !(await client.query('SELECT 1 FROM data_requests WHERE candidate_id = $1', [mert.id])).rows[0]) {
+      await client.query(`INSERT INTO data_requests (id, organization_id, candidate_id, request_type, candidate_note, created_at)
+        VALUES ($1, $2, $3, 'erasure', 'Başka bir şirkette işe başladım; başvuru verilerimin silinmesini rica ederim.', now() - interval '2 days')`, [newId(), orgId, mert.id]);
     }
   });
   console.log('✓ Demo verisi tamamlandı: 3 pozisyon, 10 aday, transkriptler, kanıtlar, CV analizleri.');
