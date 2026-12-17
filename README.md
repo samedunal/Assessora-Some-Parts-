@@ -19,6 +19,7 @@ Durum ölçeği: **Gerçek** (uçtan uca çalışır, veritabanına dayanır) ·
 | Şifre sıfırlama ve ekip daveti | Gerçek | Tek kullanımlık, süreli bağlantılar; sabit veya varsayılan şifre yoktur |
 | Pozisyon, ağırlıklı yetkinlikler (%100), sürümleme | Gerçek | Başvuru ve davet, oluşturuldukları plan sürümüne bağlıdır. Rol şablonları ve iş tanımından kural tabanlı yetkinlik önerisi (dayanak cümlesiyle) |
 | Aday ve başvuru yönetimi, PDF CV yükleme | Gerçek | Çok katmanlı PDF doğrulaması; CV'ler herkese açık dizinde tutulmaz |
+| Toplu CV yükleme ve ön eleme sıralaması | Gerçek | 20 PDF'e kadar; ad ve e-posta CV'den okunur (bulunamazsa uydurulmaz), analiz edilip eksik zorunlu yetkinlik ve ağırlıklı uyuma göre sıralanır |
 | CV ön değerlendirme (B05) | Kısmi | Kural tabanlı eşleştirme motoru: alıntılı Tam / Kısmi / Eksik matrisi. LLM katmanı yol haritasında (#27) |
 | Davet hazırlama ve e-posta gönderimi (B06) | Gerçek | Kalıcı e-posta iş kuyruğu, durum takibi, SMTP veya test modu |
 | Aday e-posta koduyla giriş (C01–C04) | Gerçek | 6 haneli tek kullanımlık kod, süre ve deneme sınırları |
@@ -27,10 +28,14 @@ Durum ölçeği: **Gerçek** (uçtan uca çalışır, veritabanına dayanır) ·
 | Mülakat raporu (B08) | Kısmi | Transkript, kanıt–tur bağlantısı, insan revizyonu ve PDF çıktısı gerçek. Ses/video kaydı canlı mülakat modülünden gelecek |
 | İtiraz ve insan incelemesi (B09, C11) | Gerçek | Gerekçeli karar, puan revizyonu, denetim kaydı |
 | Ekip, ayarlar, denetim kayıtları (B10) | Gerçek | |
+| Adaya geri bildirim raporu | Gerçek | İnsan onayıyla yayımlanır; yetkinlik seviyesi (veya puan), güçlü yönler, gelişim alanları, öneriler |
+| KVKK: aydınlatma, açık rıza, veri hakları | Gerçek | Sürümlü rıza, `/kvkk` aydınlatma metni, JSON veri dışa aktarma, silme talebi → onaylı anonimleştirme, denetim kaydı |
+| Kör değerlendirme | Gerçek | Politika ile (değerlendiriciler / tüm ekip) aday kimliği **sunucu tarafında** takma adla değiştirilir; CV belgesi açılamaz |
+| Adil değerlendirme denetimi (4/5 kuralı) | Gerçek | Gönüllü ve ayrı tutulan beyana dayalı; en az 3 kişilik gruplarda CV ve mülakat aşaması etki oranları |
 | Canlı mülakat odası (C05–C09, C12) | Ayrı modül | Bu depodaki mülakat odası bir **simülasyondur**. Gerçek sesli/görüntülü mülakat modülü ayrı geliştirilir ve entegre edilecektir |
 | Mülakat planı ve soru üretimi (B04) | Kısmi | Yetkinlik kataloğundan her gereksinime özgü soru ve takip sorusu; görev türü ağırlıklı yetkinliklere göre seçilir. CV'ye özel LLM soruları yol haritasında (#32) |
 | Mülakat puanlama motoru | Kısmi | Kural tabanlı, cevap içeriğine dayanır: ilgililik, somutluk, sahiplik, gerekçe ve sonuç sinyalleri; kanıt yoksa puan uydurulmaz. LLM değerlendirmesi yol haritasında (#34) |
-| Uygulamalı görev çalıştırma (C08) | Demo | Kod ve SQL izole ortamda çalıştırılmıyor (#2, #37, #38) |
+| Uygulamalı görev çalıştırma (C08) | Kısmi | **SQL gerçek**: ayrı iş parçacığında, bellek içi izole PostgreSQL'de (PGlite/WASM) 5 sn sınırla çalışır ve şirketin beklenen çözümüyle karşılaştırılır. JavaScript kodlama görevleri henüz çalıştırılmıyor (#38) |
 
 Ayrıntılı gereksinim karşılama tablosu: [docs/requirements-stage3.md](docs/requirements-stage3.md).
 
@@ -82,6 +87,7 @@ Yerel geliştirmede `.env` içinde `NODE_ENV=development` ve `MAIL_MODE=test` ö
 
 ```bash
 npm run seed:demo
+npm run demo:cvs     # toplu CV yükleme demosu için docs/demo-cv/ altına örnek PDF'ler
 ```
 
 Bu komut yalnız **yerel geliştirme veritabanı** içindir: veritabanındaki ilk şirketi "Atlas Teknoloji A.Ş." adıyla demo şirketine dönüştürür. Ardından 3 pozisyon, 10 aday, gerçek PDF CV'ler ve analizleri, transkriptler, kanıtlı puanlar, bir itiraz ve bir insan revizyonu oluşturur. Tekrar çalıştırılabilir; kayıtları çoğaltmaz. Demo hesaplarının şifresi `server/seed-pdf-demo.ts` içinde tanımlıdır. Üretim koruması ve ayrı demo veritabanı #66'da planlanmıştır.
@@ -107,12 +113,15 @@ Entegrasyon ve tarayıcı testleri kendi geçici veritabanlarını oluşturup so
 
 - Mülakat odası bu depoda simülasyondur. Ses/video kaydı, gerçek zamanlı ses ve zaman damgalı transkript, ayrı geliştirilen canlı mülakat modülüyle gelecektir (#3, #4, #30, #31, #39, #40).
 - Mülakat puanları ve soru üretimi kural tabanlıdır (cevap içeriğine ve yetkinlik kataloğuna dayanır); LLM tabanlı değerlendirme henüz bağlanmadı (#27, #32, #34).
-- Uygulamalı görevde kod ve SQL gerçekten çalıştırılmaz (#2).
+- Uygulamalı görevde SQL çalıştırılır; JavaScript kodlama görevleri güvenlik nedeniyle henüz çalıştırılmaz (#38).
+- Kör değerlendirme maskelemesi ad, e-posta, telefon ve dosya adını kapsar; CV metninde kimliği dolaylı ele veren bilgiler (okul, şehir) gizlenmez.
 
 Tüm iyileştirme planı ve yol haritası GitHub Issues'ta ana takip issue'su #63 altında toplanmıştır.
 
 ## Belgeler
 
+- [docs/sunum-demo-senaryosu.md](docs/sunum-demo-senaryosu.md): adım adım sunum demosu ve olası sorular
+- [docs/mimari-diyagramlar.md](docs/mimari-diyagramlar.md): C4, ERD, durum makineleri, süreç ve akış diyagramları
 - [docs/architecture.md](docs/architecture.md): kapsam, açık kararlar, alan sınırları
 - [docs/requirements-stage3.md](docs/requirements-stage3.md): ekran ve gereksinim karşılama durumu
 - [docs/requirements-stage1.md](docs/requirements-stage1.md): ilk aşama gereksinim eşlemesi
