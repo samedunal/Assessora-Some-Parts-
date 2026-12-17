@@ -1,7 +1,7 @@
 // Toplu CV yükleme ve otomatik ön eleme sıralaması (#69).
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { request } from './api.ts';
+import { request, sendWithCsrf } from './api.ts';
 
 const MAX_FILES = 20;
 const statusText: Record<string, string> = { suitable: '✓ Uygun', needs_review: '⚠ İnsan incelemesi', unsuitable: '✕ Kriterleri karşılamıyor' };
@@ -28,7 +28,7 @@ export function BulkCvUpload({ csrf }: { csrf: string }) {
     try {
       const body = new FormData();
       files.forEach(f => body.append('files', f));
-      const response = await fetch(`/api/company/positions/${id}/bulk-cv`, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf }, body });
+      const response = await sendWithCsrf(`/api/company/positions/${id}/bulk-cv`, { method: 'POST', body }, csrf);
       const data = await response.json().catch(() => ({ error: 'Sunucu yanıtı okunamadı.' }));
       if (!response.ok) throw new Error(data.error || 'Yükleme başarısız.');
       setResult(data); setFiles([]);
