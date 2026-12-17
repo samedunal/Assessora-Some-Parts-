@@ -17,7 +17,7 @@ Durum ölçeği: **Gerçek** (uçtan uca çalışır, veritabanına dayanır) ·
 |---|---|---|
 | Şirket girişi, roller (yönetici / işe alım uzmanı / değerlendirici), CSRF, oturum | Gerçek | Rol bazlı yetkilendirme sunucu tarafında uygulanır |
 | Şifre sıfırlama ve ekip daveti | Gerçek | Tek kullanımlık, süreli bağlantılar; sabit veya varsayılan şifre yoktur |
-| Pozisyon, ağırlıklı yetkinlikler (%100), sürümleme | Gerçek | Başvuru ve davet, oluşturuldukları plan sürümüne bağlıdır |
+| Pozisyon, ağırlıklı yetkinlikler (%100), sürümleme | Gerçek | Başvuru ve davet, oluşturuldukları plan sürümüne bağlıdır. Rol şablonları ve iş tanımından kural tabanlı yetkinlik önerisi (dayanak cümlesiyle) |
 | Aday ve başvuru yönetimi, PDF CV yükleme | Gerçek | Çok katmanlı PDF doğrulaması; CV'ler herkese açık dizinde tutulmaz |
 | CV ön değerlendirme (B05) | Kısmi | Kural tabanlı eşleştirme motoru: alıntılı Tam / Kısmi / Eksik matrisi. LLM katmanı yol haritasında (#27) |
 | Davet hazırlama ve e-posta gönderimi (B06) | Gerçek | Kalıcı e-posta iş kuyruğu, durum takibi, SMTP veya test modu |
@@ -28,7 +28,8 @@ Durum ölçeği: **Gerçek** (uçtan uca çalışır, veritabanına dayanır) ·
 | İtiraz ve insan incelemesi (B09, C11) | Gerçek | Gerekçeli karar, puan revizyonu, denetim kaydı |
 | Ekip, ayarlar, denetim kayıtları (B10) | Gerçek | |
 | Canlı mülakat odası (C05–C09, C12) | Ayrı modül | Bu depodaki mülakat odası bir **simülasyondur**. Gerçek sesli/görüntülü mülakat modülü ayrı geliştirilir ve entegre edilecektir |
-| Mülakat puanlama motoru | Demo | Şu an kural tabanlı; içerik tabanlı LLM değerlendirmesi yol haritasında (#1, #34) |
+| Mülakat planı ve soru üretimi (B04) | Kısmi | Yetkinlik kataloğundan her gereksinime özgü soru ve takip sorusu; görev türü ağırlıklı yetkinliklere göre seçilir. CV'ye özel LLM soruları yol haritasında (#32) |
+| Mülakat puanlama motoru | Kısmi | Kural tabanlı, cevap içeriğine dayanır: ilgililik, somutluk, sahiplik, gerekçe ve sonuç sinyalleri; kanıt yoksa puan uydurulmaz. LLM değerlendirmesi yol haritasında (#34) |
 | Uygulamalı görev çalıştırma (C08) | Demo | Kod ve SQL izole ortamda çalıştırılmıyor (#2, #37, #38) |
 
 Ayrıntılı gereksinim karşılama tablosu: [docs/requirements-stage3.md](docs/requirements-stage3.md).
@@ -105,9 +106,8 @@ Entegrasyon ve tarayıcı testleri kendi geçici veritabanlarını oluşturup so
 ## Bilinen sınırlamalar
 
 - Mülakat odası bu depoda simülasyondur. Ses/video kaydı, gerçek zamanlı ses ve zaman damgalı transkript, ayrı geliştirilen canlı mülakat modülüyle gelecektir (#3, #4, #30, #31, #39, #40).
-- Mülakat puanları ve soru üretimi kural tabanlıdır; LLM tabanlı içerik değerlendirmesi henüz bağlanmadı (#1, #5, #27, #34).
+- Mülakat puanları ve soru üretimi kural tabanlıdır (cevap içeriğine ve yetkinlik kataloğuna dayanır); LLM tabanlı değerlendirme henüz bağlanmadı (#27, #32, #34).
 - Uygulamalı görevde kod ve SQL gerçekten çalıştırılmaz (#2).
-- Bazı birim testleri üretim kodunu doğrudan çağırmıyor (#15).
 
 Tüm iyileştirme planı ve yol haritası GitHub Issues'ta ana takip issue'su #63 altında toplanmıştır.
 

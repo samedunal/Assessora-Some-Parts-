@@ -15,8 +15,8 @@ Bu belge, PDF şartnamesinde tanımlanan ekran envanteri (B01–B10, C01–C12),
 |---|---|---|---|---|
 | **B01** | Şirket Girişi | Kurumsal hesap, rol bazlı oturum | Gerçek | `client/main.tsx` (`Login`), `server/index.ts` |
 | **B02** | Genel Bakış | Pozisyonlar, adaylar, mülakatlar, sayaçlar | Gerçek (analitik pano: huni, dağılım, yetkinlik, süre/kalite metrikleri, CSV) | `client/main.tsx` (`CompanyHome`) |
-| **B03** | Pozisyon Oluştur / Düzenle | İş tanımı, zorunlu/tercih gereksinimler, %100 ağırlık | Gerçek | `client/main.tsx` (`NewPosition`, `EditPosition`, `PositionDetail`) |
-| **B04** | Mülakat Planı | Soru/görev planı, kapsam eşleştirmesi, onay | Kısmi (sorular şablondan üretilir, #5) | `client/main.tsx` (`CompanyInterviewPlanView`), `server/stage3.ts` (`/api/company/positions/:id/plan`) |
+| **B03** | Pozisyon Oluştur / Düzenle | İş tanımı, zorunlu/tercih gereksinimler, %100 ağırlık | Gerçek (rol şablonları, iş tanımından dayanaklı yetkinlik önerisi) | `client/main.tsx` (`NewPosition`, `EditPosition`, `PositionDetail`) |
+| **B04** | Mülakat Planı | Soru/görev planı, kapsam eşleştirmesi, onay | Kısmi (her yetkinliğe katalogdan özgü soru ve takip sorusu; CV'ye özel LLM soruları #32) | `client/main.tsx` (`CompanyInterviewPlanView`), `server/stage3.ts` (`/api/company/positions/:id/plan`) |
 | **B05** | CV Değerlendirme & Kriter Eşleştirme | CV analizi, uygunluk gerekçesi, insan incelemesi | Kısmi (kural tabanlı eşleştirme motoru, LLM yok) | `client/main.tsx` (`CompanyApplicationDetail`), `server/stage3.ts` (`/analyze-cv`) |
 | **B06** | Davet ve Planlama | Alıcı, süre, son tarih, test/SMTP gönderimi | Gerçek | `client/main.tsx` (`CompanyInvitationPreview`), `server/stage2.ts` |
 | **B07** | Aday Karşılaştırma | Artılar, eksiler, yetkinlik yüzdeleri, genel uyum | Gerçek (yetkinlik profili grafiği, veriye dayalı öneri) | `client/main.tsx` (`CompanyComparisonView`), `server/stage3.ts` (`/comparison`) |
@@ -57,6 +57,6 @@ Bu belge, PDF şartnamesinde tanımlanan ekran envanteri (B01–B10, C01–C12),
 
 ## 3. Doğrulama ve Test Sonuçları
 
-- `npm test`: 16 birim testi başarılı (CV PDF doğrulama katmanları, CV eşleştirme kuralları CV-01/CV-04, SMTP tanılama, ağırlık ve eksik kanıt politikaları). Bazı testler üretim kodunu doğrudan çağırmıyor; düzeltme #15'te planlandı.
-- `npm run test:integration` ve `npm run test:browser`: gerçek PostgreSQL üzerinde geçici veritabanıyla şirket/aday izolasyonu, rol, kod ve davet akışları.
+- `npm test`: 19 birim testi başarılı. Testler üretim kodunu doğrudan çağırır (`server/scoring.ts`, `server/competency-catalog.ts`, `server/cv-analysis.ts`): CV PDF doğrulama, CV eşleştirme (CV-01/CV-04), genel puan formülü ve eksik kanıt politikası (AC-11, AC-07), revizyon (AC-12), eşzamanlı düzenleme çakışması (APP-07), davet erişimi (AC-02, AC-14), görev teslim doğrulaması (AC-08), içerik tabanlı puanlama (#1), yetkinliğe özgü soru planı (#5), iş tanımından yetkinlik önerisi (#68), SMTP tanılama.
+- `npm run test:integration` (3/3 başarılı) ve `npm run test:browser`: gerçek PostgreSQL üzerinde geçici veritabanıyla şirket/aday izolasyonu, rol, kod, davet, ekip daveti ve e-posta akışları.
 - `npm run build`: TypeScript tip denetimi ve Vite üretim derlemesi.
