@@ -196,6 +196,103 @@ app.get('/api/company/dashboard',requireCompany(),asyncRoute(async(req,res)=>{
     recentActivities:activities.rows
   });
 }));
+// İşe alım analitiği (#56): huni, puan dağılımı, yetkinlik ortalamaları, süre ve kalite metrikleri. ?positionId= ile filtrelenir.
+function analyticsPositionFilter(req:express.Request):string|null{
+  const raw=req.query.positionId;
+  if(typeof raw!=='string'||!raw) return null;
+  if(!uuidPattern.test(raw)) throw Object.assign(new Error('Geçersiz pozisyon.'),{status:400});
+  return raw;
+}
+app.get('/api/company/analytics',requireCompany(),asyncRoute(async(req,res)=>{
+  const org=req.session.organization_id;
+  let pos:string|null;
+  try{pos=analyticsPositionFilter(req);}catch{return res.status(400).json({error:'Geçersiz pozisyon.'});}
+  // $2 NULL ise tüm pozisyonlar.
+  const appFilter='a.organization_id=$1 AND ($2::uuid IS NULL OR a.position_id=$2)';
+  const [funnel,scores,competencies,summary,positions]=await Promise.all([
+    pool.query<{total:number;cv:number;invited:number;started:number;completed:number;scored:number}>(`
+      SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE EXISTS(SELECT 1 FROM cv_documents cv WHERE cv.application_id=a.id))::int AS cv,
+        count(*) FILTER (WHERE a.status<>'created' OR EXISTS(SELECT 1 FROM invitations i WHERE i.application_id=a.id))::int AS invited,
+        count(*) FILTER (WHERE EXISTS(SELECT 1 FROM interview_sessions s WHERE s.application_id=a.id AND s.started_at IS NOT NULL))::int AS started,
+        count(*) FILTER (WHERE EXISTS(SELECT 1 FROM interview_sessions s WHERE s.application_id=a.id AND s.status IN ('submitted','completed')))::int AS completed,
+        count(*) FILTER (WHERE EXISTS(SELECT 1 FROM assessments x WHERE x.application_id=a.id AND x.is_overall AND x.score IS NOT NULL))::int AS scored
+      FROM applications a WHERE ${appFilter}`,[org,pos]),
+    pool.query<{score:string}>(`SELECT DISTINCT ON (x.application_id) x.score FROM assessments x JOIN applications a ON a.id=x.application_id
+      WHERE ${appFilter} AND x.is_overall AND x.score IS NOT NULL ORDER BY x.application_id, x.created_at DESC`,[org,pos]),
+    pool.query<{label:string;avg:string;n:number}>(`
+      SELECT r.label, round(avg(x.score),1) AS avg, count(*)::int AS n
+      FROM assessments x JOIN position_requirements r ON r.id=x.requirement_id JOIN applications a ON a.id=x.application_id
+      WHERE ${appFilter} AND NOT x.is_overall AND x.score IS NOT NULL
+      GROUP BY r.label ORDER BY avg(x.score) DESC LIMIT 8`,[org,pos]),
+    pool.query<{avg_duration:string|null;invite_to_start_hours:string|null;appeals:number;revisions:number;interrupted:number;sessions:number}>(`
+      SELECT
+        (SELECT round(avg(s.duration_seconds)/60.0,1) FROM interview_sessions s JOIN applications a ON a.id=s.application_id WHERE ${appFilter} AND s.status IN ('submitted','completed') AND s.duration_seconds>0) AS avg_duration,
+        (SELECT round(avg(extract(epoch FROM s.started_at-i.created_at))/3600.0,1) FROM interview_sessions s JOIN applications a ON a.id=s.application_id
+           JOIN LATERAL (SELECT created_at FROM invitations WHERE application_id=a.id ORDER BY created_at LIMIT 1) i ON true
+           WHERE ${appFilter} AND s.started_at IS NOT NULL AND s.started_at>=i.created_at) AS invite_to_start_hours,
+        (SELECT count(*)::int FROM appeals ap JOIN applications a ON a.id=ap.application_id WHERE ${appFilter}) AS appeals,
+        (SELECT count(DISTINCT x.application_id)::int FROM assessments x JOIN applications a ON a.id=x.application_id WHERE ${appFilter} AND x.status='revised_by_human') AS revisions,
+        (SELECT count(*)::int FROM interview_sessions s JOIN applications a ON a.id=s.application_id WHERE ${appFilter} AND s.status='interrupted') AS interrupted,
+        (SELECT count(*)::int FROM interview_sessions s JOIN applications a ON a.id=s.application_id WHERE ${appFilter} AND s.started_at IS NOT NULL) AS sessions`,[org,pos]),
+    pool.query<{id:string;title:string}>('SELECT id,title FROM positions WHERE organization_id=$1 ORDER BY created_at DESC',[org])
+  ]);
+  const values=scores.rows.map(r=>Number(r.score));
+  const buckets=[[0,50],[50,60],[60,70],[70,80],[80,90],[90,101]].map(([lo,hi])=>({label:hi>100?'90+':lo===0?'<50':`${lo}–${hi}`,count:values.filter(v=>v>=lo&&v<hi).length}));
+  const f=funnel.rows[0],sm=summary.rows[0];
+  const pct=(n:number,d:number)=>d?Math.round(n/d*1000)/10:null;
+  res.json({
+    positions:positions.rows,
+    positionId:pos,
+    funnel:[
+      {key:'total',label:'Başvuru',count:f.total},
+      {key:'invited',label:'Davet edildi',count:f.invited},
+      {key:'started',label:'Mülakata başladı',count:f.started},
+      {key:'completed',label:'Mülakatı tamamladı',count:f.completed},
+      {key:'scored',label:'Puanı kesinleşti',count:f.scored}
+    ],
+    scoreDistribution:buckets,
+    averageScore:values.length?Math.round(values.reduce((a,b)=>a+b,0)/values.length*10)/10:null,
+    scoredCount:values.length,
+    competencyAverages:competencies.rows.map(r=>({label:r.label,average:Number(r.avg),count:r.n})),
+    averageDurationMinutes:sm.avg_duration===null?null:Number(sm.avg_duration),
+    inviteToStartHours:sm.invite_to_start_hours===null?null:Number(sm.invite_to_start_hours),
+    completionRate:pct(f.completed,f.started),
+    interruptionRate:pct(sm.interrupted,sm.sessions),
+    appealCount:sm.appeals,
+    appealRate:pct(sm.appeals,f.scored),
+    humanRevisionCount:sm.revisions,
+    humanRevisionRate:pct(sm.revisions,f.scored)
+  });
+}));
+// Aday bazında analitik dışa aktarma (CSV, Excel uyumlu: UTF-8 BOM + ';' ayırıcı). Formül enjeksiyonuna karşı korunur.
+app.get('/api/company/analytics/export.csv',requireCompany(),asyncRoute(async(req,res)=>{
+  let pos:string|null;
+  try{pos=analyticsPositionFilter(req);}catch{return res.status(400).json({error:'Geçersiz pozisyon.'});}
+  const {rows}=await pool.query<Record<string,unknown>>(`
+    SELECT a.candidate_name, c.email, p.title AS position_title, a.status, a.created_at,
+      ca.match_status AS cv_status,
+      s.status AS session_status, s.started_at, s.completed_at, round(s.duration_seconds/60.0,1) AS duration_minutes,
+      (SELECT x.score FROM assessments x WHERE x.application_id=a.id AND x.is_overall ORDER BY x.created_at DESC LIMIT 1) AS overall_score,
+      EXISTS(SELECT 1 FROM assessments x WHERE x.application_id=a.id AND x.status='revised_by_human') AS human_revised,
+      EXISTS(SELECT 1 FROM appeals ap WHERE ap.application_id=a.id) AS has_appeal
+    FROM applications a
+    JOIN candidates c ON c.id=a.candidate_id
+    JOIN positions p ON p.id=a.position_id AND p.organization_id=a.organization_id
+    LEFT JOIN cv_analyses ca ON ca.application_id=a.id
+    LEFT JOIN interview_sessions s ON s.application_id=a.id
+    WHERE a.organization_id=$1 AND ($2::uuid IS NULL OR a.position_id=$2)
+    ORDER BY p.title, overall_score DESC NULLS LAST, a.candidate_name`,[req.session.organization_id,pos]);
+  const cvLabel:Record<string,string>={suitable:'Uygun',needs_review:'İnsan incelemesi',unsuitable:'Uygun değil'};
+  const iso=(v:unknown)=>v instanceof Date?v.toISOString().replace('T',' ').slice(0,16):'';
+  const cell=(v:unknown)=>{let t=v===null||v===undefined?'':String(v);if(/^[=+\-@\t\r]/.test(t))t=`'${t}`;return /[;"\n\r]/.test(t)?`"${t.replace(/"/g,'""')}"`:t;};
+  const header=['Aday','E-posta','Pozisyon','Başvuru durumu','Başvuru tarihi','CV ön değerlendirme','Mülakat durumu','Mülakat başlangıç','Mülakat bitiş','Süre (dk)','Genel uyum puanı','İnsan revizyonu','İtiraz'];
+  const lines=rows.map(r=>[r.candidate_name,r.email,r.position_title,r.status,iso(r.created_at),cvLabel[String(r.cv_status)]||'',r.session_status||'',iso(r.started_at),iso(r.completed_at),r.duration_minutes??'',r.overall_score??'',r.human_revised?'Evet':'Hayır',r.has_appeal?'Evet':'Hayır'].map(cell).join(';'));
+  res.setHeader('Content-Type','text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition',`attachment; filename="assessora-analitik-${new Date().toISOString().slice(0,10)}.csv"`);
+  res.setHeader('Cache-Control','no-store');
+  res.send('﻿'+[header.map(cell).join(';'),...lines].join('\r\n'));
+}));
 app.get('/api/company/positions',requireCompany(),asyncRoute(async(req,res)=>{
   const {rows}=await pool.query('SELECT p.id,p.title,p.status,p.created_at,count(a.id)::int AS applicant_count FROM positions p LEFT JOIN applications a ON a.position_id=p.id AND a.organization_id=p.organization_id WHERE p.organization_id=$1 GROUP BY p.id ORDER BY p.created_at DESC',[req.session.organization_id]);
   res.json({positions:rows,role:req.membership?.role,organization:req.membership?.name});

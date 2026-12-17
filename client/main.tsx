@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import './styles.css';
+import { BarList, Histogram, CompetencyDotPlot } from './charts.tsx';
 
 type Actor = 'company' | 'candidate' | null;
 type Session = { actor: Actor; csrf: string; mailMode: 'disabled' | 'test' | 'smtp' };
@@ -431,6 +432,77 @@ function Shell({ actor, csrf, refresh, children }: { actor: 'company' | 'candida
 
 function LoadError({ error }: { error: string }) { return <div className="error" role="alert">{error}</div>; }
 
+function CompanyAnalytics() {
+  const [data, setData] = useState<any>(null), [error, setError] = useState(''), [positionId, setPositionId] = useState('');
+  const query = positionId ? `?positionId=${encodeURIComponent(positionId)}` : '';
+  useEffect(() => { request<any>(`/api/company/analytics${query}`).then(setData).catch(e => setError(e.message)); }, [query]);
+  if (error) return <LoadError error={error} />;
+  if (!data) return null;
+  const first = data.funnel[0]?.count || 0;
+  const pctText = (v: number | null) => v == null ? '—' : `%${v}`;
+  const hoursText = (h: number | null) => h == null ? '—' : h >= 48 ? `${Math.round(h / 24 * 10) / 10} gün` : `${h} sa`;
+  return (
+    <>
+    <div className="analytics-toolbar no-print">
+      <h2 style={{ margin: 0 }}>İşe Alım Analitiği</h2>
+      <div className="analytics-toolbar-controls">
+        <label htmlFor="analytics-position" className="sr-only">Pozisyon</label>
+        <select id="analytics-position" value={positionId} onChange={e => setPositionId(e.target.value)}>
+          <option value="">Tüm pozisyonlar</option>
+          {data.positions?.map((p: any) => <option key={p.id} value={p.id}>{p.title}</option>)}
+        </select>
+        <a className="button secondary" href={`/api/company/analytics/export.csv${query}`} download>⬇ CSV olarak indir</a>
+      </div>
+    </div>
+    <div className="kpi-strip">
+      <div title="Mülakata başlayan adaylardan tamamlayanların oranı"><strong>{pctText(data.completionRate)}</strong>Tamamlama oranı</div>
+      <div title="Davetin oluşturulmasından mülakatın başlamasına kadar geçen ortalama süre"><strong>{hoursText(data.inviteToStartHours)}</strong>Davetten mülakata</div>
+      <div><strong>{data.averageDurationMinutes != null ? `${data.averageDurationMinutes} dk` : '—'}</strong>Ort. görüşme süresi</div>
+      <div title="Başlayan oturumlardan kesintiye uğrayanların oranı"><strong>{pctText(data.interruptionRate)}</strong>Kesinti oranı</div>
+      <div title="Puanı kesinleşen adaylardan en az bir puanı insan tarafından düzeltilenlerin oranı"><strong>{pctText(data.humanRevisionRate)}</strong>İnsan revizyonu</div>
+      <div title="Puanı kesinleşen adaylara göre itiraz oranı"><strong>{pctText(data.appealRate)}</strong>İtiraz oranı</div>
+    </div>
+    <div className="analytics-grid">
+      <div className="card">
+        <h2>İşe Alım Hunisi</h2>
+        <p className="card-sub">Başvurudan kesinleşmiş puana kadar adayların aşamalara göre dağılımı.</p>
+        <BarList
+          max={Math.max(1, first)}
+          items={data.funnel.map((f: any, i: number) => ({
+            label: f.label,
+            value: f.count,
+            detail: i === 0 ? undefined : `Başvuruların %${first ? Math.round((f.count / first) * 100) : 0}'i`
+          }))}
+          format={v => `${v} aday`}
+          emptyText="Henüz başvuru yok."
+        />
+      </div>
+      <div className="card">
+        <h2>Genel Uyum Puanı Dağılımı</h2>
+        <p className="card-sub">Puanı kesinleşen {data.scoredCount} adayın ağırlıklı genel uyum puanları (0–100).</p>
+        {data.scoredCount ? <Histogram bins={data.scoreDistribution} unit="aday" /> : <p className="viz-empty">Kesinleşmiş puan yok.</p>}
+        <div className="kpi-inline">
+          <div><strong>{data.averageScore ?? '—'}</strong>Ortalama puan</div>
+          <div><strong>{data.scoredCount}</strong>Puanlanan aday</div>
+          <div><strong>{data.appealCount}</strong>İtiraz</div>
+          <div><strong>{data.humanRevisionCount}</strong>Revize edilen aday</div>
+        </div>
+      </div>
+      <div className="card">
+        <h2>Yetkinlik Ortalamaları</h2>
+        <p className="card-sub">Kanıtla puanlanan yetkinliklerin şirket genelindeki ortalaması.</p>
+        <BarList
+          max={100}
+          items={data.competencyAverages.map((c: any) => ({ label: c.label, value: c.average, detail: `${c.count} değerlendirme` }))}
+          format={v => `${v} / 100`}
+          emptyText="Henüz puanlanmış yetkinlik yok."
+        />
+      </div>
+    </div>
+    </>
+  );
+}
+
 function CompanyHome() {
   const [data, setData] = useState<any>(null), [error, setError] = useState('');
   useEffect(() => { request<any>('/api/company/dashboard').then(setData).catch(e => setError(e.message)); }, []);
@@ -480,6 +552,8 @@ function CompanyHome() {
           </div>
         </div>
       </div>
+
+      <CompanyAnalytics />
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '24px' }}>
         {/* Yaklaşan / Devam Eden Mülakatlar */}
@@ -2902,6 +2976,17 @@ function CandidateApplicationDetail({ csrf }: { csrf: string }) {
 // =========================================================================
 // ŞİRKET: ADAY KARŞILAŞTIRMA EKRANI (B07)
 // =========================================================================
+function comparisonAdvice(requirements: any[], a: any, b: any): string {
+  const wins = (x: any, y: any) => requirements
+    .filter(r => x.scores_by_requirement[r.id] != null && y.scores_by_requirement[r.id] != null && x.scores_by_requirement[r.id] > y.scores_by_requirement[r.id])
+    .sort((r1, r2) => r2.weight - r1.weight);
+  const aWins = wins(a, b), bWins = wins(b, a);
+  if (!aWins.length && !bWins.length) return `${a.candidate_name} ve ${b.candidate_name} kıyaslanabilir yetkinliklerde eşit performans gösterdi; nihai kararı mülakat kayıtları üzerinden insan değerlendirici vermelidir.`;
+  const aText = aWins.length ? `${aWins[0].label} (%${aWins[0].weight}) önceliğinizse ${a.candidate_name} öne çıkıyor` : '';
+  const bText = bWins.length ? `${bWins[0].label} (%${bWins[0].weight}) daha kritikse ${b.candidate_name} değerlendirilebilir` : '';
+  return `Öneri: ${[aText, bText].filter(Boolean).join('; ')}. Bu bir karar desteğidir; nihai işe alım kararı insan değerlendiriciye aittir.`;
+}
+
 function CompanyComparisonView() {
   const { id } = useParams();
   const [data, setData] = useState<any>(null);
@@ -2951,8 +3036,9 @@ function CompanyComparisonView() {
               Genel Uyum: {cand1.candidate_name} +{(Number(cand1.overall_score) - Number(cand2.overall_score)).toFixed(1)} Puan
             </span>
             {data.requirements.map((r: any) => {
-              const s1 = cand1.scores_by_requirement[r.id] ?? 0;
-              const s2 = cand2.scores_by_requirement[r.id] ?? 0;
+              const s1 = cand1.scores_by_requirement[r.id];
+              const s2 = cand2.scores_by_requirement[r.id];
+              if (s1 == null || s2 == null) return null;
               const diff = s1 - s2;
               if (diff === 0) return null;
               return (
@@ -2963,8 +3049,21 @@ function CompanyComparisonView() {
             })}
           </div>
           <p style={{ margin: '10px 0 0', fontSize: '12px', color: '#475569' }}>
-            💡 <em>Öneri: Pozisyonda %40 ağırlıklı Python yetkinliği kritik ise {cand1.candidate_name} öne çıkmaktadır; veri ambarı ve SQL odaklı bir ihtiyaçta ise {cand2.candidate_name} değerlendirilebilir.</em>
+            💡 <em>{comparisonAdvice(data.requirements, cand1, cand2)}</em>
           </p>
+        </div>
+      )}
+
+      {data.candidates.length > 0 && (
+        <div className="card" style={{ marginTop: '20px' }}>
+          <h2>Yetkinlik Profili</h2>
+          <p className="card-sub">Her satır bir yetkinliktir; noktalar adayların kanıta dayalı puanlarını (0–100) gösterir. Bir adayı vurgulamak için adının üzerine gelin.</p>
+          <CompetencyDotPlot
+            requirements={data.requirements}
+            candidates={[...data.candidates]
+              .sort((a: any, b: any) => (Number(b.overall_score) || -1) - (Number(a.overall_score) || -1))
+              .map((c: any) => ({ id: c.application_id, name: c.candidate_name, scores: c.scores_by_requirement }))}
+          />
         </div>
       )}
 
@@ -2987,29 +3086,13 @@ function CompanyComparisonView() {
             {data.candidates.length === 0 ? (
               <tr><td colSpan={data.requirements.length + 6} className="empty">Bu pozisyonda henüz değerlendirilen aday yok.</td></tr>
             ) : (
-              data.candidates.map((c: any) => {
-                // PDF Senaryosu Artılar ve Gelişim Alanları Çıkarımı
-                const isDeniz = c.candidate_name?.includes('Deniz');
-                const isAyse = c.candidate_name?.includes('Ayşe');
-                const isSelin = c.candidate_name?.includes('Selin');
-                const isBurak = c.candidate_name?.includes('Burak');
-
-                let plusNotes = 'Standart rubrik yanıtları kaydedildi.';
-                let minusNotes = 'Belirgin eksiklik tespit edilmedi.';
-
-                if (isDeniz) {
-                  plusNotes = 'Yüksek Python analitiği, temiz kod ve veri yapıları.';
-                  minusNotes = 'Karmaşık SQL optimizasyonları geliştirilebilir.';
-                } else if (isAyse) {
-                  plusNotes = 'Üstün SQL sorgulama ve veri modelleme tecrübesi.';
-                  minusNotes = 'Python OOP ve veri yapıları tecrübesi geliştirilebilir.';
-                } else if (isSelin) {
-                  plusNotes = 'Ön eleme adımları başarılı.';
-                  minusNotes = 'Problem çözme oturumu tamamlanmadı (Eksik Kanıt).';
-                } else if (isBurak) {
-                  plusNotes = 'İlk soru yanıtı başarılı.';
-                  minusNotes = 'Bağlantı kesintisi sonrası tamamlanmayı bekliyor.';
-                }
+              [...data.candidates]
+                .sort((a: any, b: any) => (b.overall_score ?? -1) - (a.overall_score ?? -1))
+                .map((c: any) => {
+                // Artılar ve gelişim alanları değerlendirme kayıtlarından gelir.
+                const plusNotes = (c.strengths || []).slice(0, 2).join(' · ') || '—';
+                const minusNotes = (c.improvements || []).slice(0, 2).join(' · ') ||
+                  (c.overall_score === null ? 'Değerlendirme tamamlanmadı; kanıt bekleniyor.' : '—');
 
                 return (
                   <tr key={c.application_id}>
@@ -3043,10 +3126,10 @@ function CompanyComparisonView() {
                       )}
                     </td>
                     <td style={{ fontSize: '12px', maxWidth: '180px' }}>
-                      <span style={{ color: '#166534' }}>✓ {plusNotes}</span>
+                      {plusNotes === '—' ? <span className="muted">—</span> : <span style={{ color: '#166534' }}>✓ {plusNotes}</span>}
                     </td>
                     <td style={{ fontSize: '12px', maxWidth: '180px' }}>
-                      <span style={{ color: '#991b1b' }}>⚠️ {minusNotes}</span>
+                      {minusNotes === '—' ? <span className="muted">—</span> : <span style={{ color: '#991b1b' }}>⚠️ {minusNotes}</span>}
                     </td>
                     <td><span className="badge">{statusLabel(c.application_status)}</span></td>
                     <td>
@@ -3077,26 +3160,10 @@ function CompanyReportView({ csrf }: { csrf: string }) {
   const [revisionNote, setRevisionNote] = useState('');
   const [transcriptQuery, setTranscriptQuery] = useState('');
   const [busy, setBusy] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [videoTime, setVideoTime] = useState<number>(0);
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
-  const totalDuration = data?.application?.duration_seconds || 45;
+  const totalDuration = Number(data?.application?.duration_seconds || 0);
 
   const reload = () => request<any>(`/api/company/applications/${id}/report`).then(setData);
   useEffect(() => { reload().catch(e => setError(e.message)); }, [id]);
-  useEffect(() => {
-    if (!isPlaying) return;
-    const interval = setInterval(() => {
-      setVideoTime(t => {
-        if (t >= totalDuration) {
-          setIsPlaying(false);
-          return totalDuration;
-        }
-        return Math.min(totalDuration, +(t + 0.5 * playbackSpeed).toFixed(1));
-      });
-    }, 500);
-    return () => clearInterval(interval);
-  }, [isPlaying, playbackSpeed, totalDuration]);
 
   const handleRevise = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3130,7 +3197,14 @@ function CompanyReportView({ csrf }: { csrf: string }) {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const isGapCandidate = !overallAssessment?.score || data.application.candidate_name?.includes('Selin') || data.application.candidate_name?.includes('Burak');
+  // REP-05 / AC-07: Eksik kanıt uyarısı yalnız gerçek veriden türetilir (puanı olmayan zorunlu yetkinlikler, kesilen oturum).
+  const missingRequired = (reqAssessments || []).filter((a: any) => a.score === null && a.criteria_required);
+  const overallMissing = overallAssessment ? overallAssessment.score === null : false;
+  const sessionInterrupted = data.application.session_status === 'interrupted';
+  const evidenceCount = (reqAssessments || []).reduce((n: number, a: any) => n + (a.evidence_items?.length || 0), 0);
+  const revisedCount = (data.assessments || []).filter((a: any) => a.revised_by_email).length;
+  const clock = (v: string | null | undefined) => v ? new Date(v).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+  const dateTime = (v: string | null | undefined) => v ? new Date(v).toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
 
   return (
     <>
@@ -3139,7 +3213,7 @@ function CompanyReportView({ csrf }: { csrf: string }) {
         <div>
           <h1>Mülakat Raporu: {data.application.candidate_name} (B08)</h1>
           <p className="muted">
-            {data.application.position_title} · Toplam Görüşme Süresi: {formatSec(totalDuration)} · Video kaydı ve transkript kanıt senkronizasyonu
+            {data.application.position_title} · Görüşme süresi: {totalDuration ? formatSec(totalDuration) : '—'} · Kanıt alıntıları transkript turlarına bağlıdır
           </p>
         </div>
         <div>
@@ -3153,23 +3227,32 @@ function CompanyReportView({ csrf }: { csrf: string }) {
               ⚠️ Eksik Kanıt (AC-07: Değerlendirme Tamamlanmadı)
             </span>
           )}
+          <div className="no-print" style={{ textAlign: 'right', marginTop: '10px' }}>
+            <button type="button" className="button secondary" style={{ padding: '7px 12px', fontSize: '13px' }} onClick={() => window.print()}>
+              ⬇ PDF olarak indir
+            </button>
+          </div>
         </div>
       </div>
 
       {/* REP-06: Model ve Değerlendirme Meta Verileri */}
       <div className="meta-chip-row" style={{ marginBottom: '16px' }}>
-        <span className="meta-chip">🤖 Model: assessora-eval-v1 (LLM Rubric Engine)</span>
-        <span className="meta-chip">📌 Prompt: v2.4-strict-rubric</span>
-        <span className="meta-chip">⚖️ Rubrik Kuralı: AC-07 Deterministik Ağırlık</span>
-        <span className="meta-chip">🔒 Doğrulama: Şirket İncelemesinde</span>
+        <span className="meta-chip" title="Bu sürümde puanlar kural tabanlı rubrik motoruyla üretilir; LLM entegrasyonu yol haritasındadır.">⚙️ Puanlama: Kural tabanlı rubrik motoru</span>
+        <span className="meta-chip">⚖️ Genel puan = Σ yetkinlik puanı × ağırlık (AC-11)</span>
+        <span className="meta-chip">🧾 Kanıt: {evidenceCount} alıntı · {(reqAssessments || []).length} yetkinlik</span>
+        <span className="meta-chip">{revisedCount ? `✎ İnsan revizyonu: ${revisedCount}` : '🔒 Doğrulama: Şirket incelemesinde'}</span>
       </div>
 
-      {/* REP-05: Eksik Zaman Aralığı Uyarısı */}
-      {isGapCandidate && (
+      {/* REP-05 / AC-07: Eksik Kanıt Uyarısı (veriden türetilir) */}
+      {(overallMissing || sessionInterrupted || missingRequired.length > 0) && (
         <div className="gap-alert" style={{ marginBottom: '20px' }}>
-          <strong>⚠️ Eksik Zaman Aralığı & Kanıt Uyarısı (REP-05):</strong>
+          <strong>⚠️ Eksik kanıt uyarısı (REP-05 / AC-07)</strong>
           <p style={{ margin: '4px 0 0', fontSize: '13px' }}>
-            00:20 - 00:35 aralığında adayın bağlantı kopması nedeniyle ses/video verisi eksiktir. Zorunlu "Problem Çözme ve Modelleme" yetkinliği değerlendirilemediği için AC-07 gereğince genel puan hesaplanmamış ve "Değerlendirme Tamamlanmadı" olarak işaretlenmiştir.
+            {sessionInterrupted && 'Oturum kesintiye uğradı. '}
+            {missingRequired.length > 0
+              ? <>Zorunlu yetkinlik için yeterli kanıt yok: <strong>{missingRequired.map((a: any) => a.criteria_label).join(', ')}</strong>. </>
+              : null}
+            {overallMissing && 'AC-07 gereği genel puan hesaplanmadı; değerlendirme insan incelemesi bekliyor.'}
           </p>
         </div>
       )}
@@ -3177,113 +3260,28 @@ function CompanyReportView({ csrf }: { csrf: string }) {
       <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '24px' }}>
         {/* Sol Kolon: Video Oynatıcı Simülatörü & Transkript */}
         <div>
-          {/* B08: İnteraktif Video Oynatıcı Paneli */}
-          <div className="video-player-container" style={{ marginBottom: '16px' }}>
-            <div className="video-box" style={{ height: '240px', background: (isGapCandidate && videoTime >= 20 && videoTime <= 35) ? '#450a0a' : '#0b1329', position: 'relative', display: 'grid', placeItems: 'center' }}>
-              {isGapCandidate && videoTime >= 20 && videoTime <= 35 ? (
-                <div style={{ textAlign: 'center', color: '#fca5a5', padding: '16px' }}>
-                  <div style={{ fontSize: '32px', marginBottom: '4px' }}>📡 ⚡ ❌</div>
-                  <strong style={{ color: '#f87171', fontSize: '15px' }}>
-                    [00:20 - 00:35] KESİK ZAMAN ARALIĞI / KANIT KAYBI (REP-05)
-                  </strong>
-                  <p style={{ fontSize: '12px', color: '#fecaca', margin: '4px auto 10px', maxWidth: '400px' }}>
-                    Adayın bağlantı kopması nedeniyle bu aralıkta video ve ses verisi eksiktir. AC-07 gereği genel puan hesaplanmamıştır.
+          {/* B08: Oturum kaydı. Kayıt, canlı mülakat modülü video_asset_url alanını doldurduğunda burada oynatılır. */}
+          <div className="card" style={{ marginBottom: '16px' }}>
+            <h2 style={{ marginTop: 0 }}>Oturum Kaydı</h2>
+            {data.application.video_asset_url ? (
+              <video controls preload="metadata" src={data.application.video_asset_url} style={{ width: '100%', borderRadius: '8px', background: '#0b1329' }} />
+            ) : (
+              <div className="recording-empty">
+                <div aria-hidden="true" style={{ fontSize: '28px' }}>🎥</div>
+                <div>
+                  <strong>Bu oturum için ses/video kaydı bulunmuyor.</strong>
+                  <p className="muted" style={{ margin: '4px 0 0', fontSize: '13px' }}>
+                    Kayıt canlı mülakat modülü tarafından sağlanır. Kayıt geldiğinde bu alanda oynatılır. Değerlendirme şu an transkript ve görev çıktısına dayanır.
                   </p>
-                  <button
-                    type="button"
-                    className="button"
-                    style={{ fontSize: '11px', padding: '5px 12px', background: '#dc2626', borderColor: '#dc2626' }}
-                    onClick={() => setVideoTime(36)}
-                  >
-                    Kesinti Sonrasına Atla (00:36) ⏩
-                  </button>
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', color: '#94a3b8' }}>
-                  <div style={{ fontSize: '40px', marginBottom: '8px' }}>
-                    {isPlaying ? '🟢' : '🎥'}
-                  </div>
-                  <strong style={{ color: '#f8fafc', fontSize: '15px' }}>
-                    {data.application.candidate_name} — Mülakat Video Akışı
-                  </strong>
-                  <p style={{ fontSize: '12px', color: '#64748b', margin: '4px 0 0' }}>
-                    {isPlaying ? '▶ Video Oynatılıyor · Transkript senkronize akıyor' : 'Kayıt donduruldu. Oynatmak için başlatın veya transkriptten zamana tıklayın.'}
-                  </p>
-                </div>
-              )}
-              <div className="video-overlay" style={{ top: '12px', right: '12px', bottom: 'auto' }}>
-                <span className="badge" style={{ background: (isGapCandidate && videoTime >= 20 && videoTime <= 35) ? '#991b1b' : 'rgba(0,0,0,0.7)', color: (isGapCandidate && videoTime >= 20 && videoTime <= 35) ? '#fff' : '#38bdf8' }}>
-                  {isGapCandidate && videoTime >= 20 && videoTime <= 35 ? '⚠️ KESİK ARALIK' : isPlaying ? 'CANLI İZLEME' : 'DURAKLATILDI'}
-                </span>
-              </div>
-            </div>
-
-            {/* Oynatıcı Kontrolleri (AC-10) */}
-            <div className="video-controls-bar">
-              <button
-                type="button"
-                className="play-btn"
-                onClick={() => setIsPlaying(!isPlaying)}
-                title={isPlaying ? 'Durdur' : 'Oynat'}
-              >
-                {isPlaying ? '⏸' : '▶'}
-              </button>
-
-              <span className="time-display">
-                {formatSec(videoTime)} / {formatSec(totalDuration)}
-              </span>
-
-              <input
-                type="range"
-                className="scrubber-track"
-                min={0}
-                max={totalDuration}
-                step={0.5}
-                value={videoTime}
-                onChange={e => setVideoTime(Number(e.target.value))}
-              />
-
-              <button
-                type="button"
-                className="speed-toggle"
-                onClick={() => setPlaybackSpeed(s => s === 1 ? 1.25 : s === 1.25 ? 1.5 : 1)}
-                title="Oynatma Hızı"
-              >
-                {playbackSpeed}x
-              </button>
-            </div>
-
-            {/* REP-05: Zaman Çizelgesi Segmentleri (Kesik Aralık Görselleştiricisi) */}
-            {isGapCandidate && (
-              <div style={{ marginTop: '8px', padding: '8px 12px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', fontSize: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                  <strong>Zaman Çizelgesi Segmentleri (AC-10 / REP-05):</strong>
-                  <span className="muted" style={{ fontSize: '11px' }}>Tıklayarak doğrudan atlayabilirsiniz</span>
-                </div>
-                <div style={{ display: 'flex', gap: '4px', height: '14px', borderRadius: '4px', overflow: 'hidden' }}>
-                  <div
-                    title="00:00 - 00:20: Normal Video Kaydı"
-                    onClick={() => setVideoTime(10)}
-                    style={{ flex: 20, background: '#10b981', cursor: 'pointer' }}
-                  />
-                  <div
-                    title="00:20 - 00:35: ⚠️ Kesik Zaman Aralığı (REP-05)"
-                    onClick={() => setVideoTime(22)}
-                    style={{ flex: 15, background: '#ef4444', cursor: 'pointer', backgroundImage: 'repeating-linear-gradient(45deg, #ef4444, #ef4444 4px, #b91c1c 4px, #b91c1c 8px)' }}
-                  />
-                  <div
-                    title="00:35 - Sonu: Kurtarılan Oturum Kaydı"
-                    onClick={() => setVideoTime(38)}
-                    style={{ flex: 10, background: '#0284c7', cursor: 'pointer' }}
-                  />
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '4px', fontSize: '11px', color: '#64748b' }}>
-                  <span style={{ color: '#047857' }}>● 00:00 - 00:20 Normal</span>
-                  <span style={{ color: '#b91c1c', fontWeight: 'bold' }}>⚠️ 00:20 - 00:35 Kesik (REP-05)</span>
-                  <span style={{ color: '#0369a1' }}>● 00:35 - {formatSec(totalDuration)} Kurtarıldı</span>
                 </div>
               </div>
             )}
+            <dl className="session-facts">
+              <div><dt>Başlangıç</dt><dd>{dateTime(data.application.started_at)}</dd></div>
+              <div><dt>Bitiş</dt><dd>{dateTime(data.application.completed_at)}</dd></div>
+              <div><dt>Süre</dt><dd>{totalDuration ? formatSec(totalDuration) : '—'}</dd></div>
+              <div><dt>Tur sayısı</dt><dd>{data.turns?.length || 0}</dd></div>
+            </dl>
           </div>
 
           <div className="card">
@@ -3302,22 +3300,13 @@ function CompanyReportView({ csrf }: { csrf: string }) {
               {data.turns
                 ?.filter((t: any) => !transcriptQuery.trim() || String(t.transcript_text || '').toLowerCase().includes(transcriptQuery.toLowerCase()))
                 .map((t: any) => {
-                  const isTurnActive = videoTime >= (t.audio_timestamp_start || 0) && videoTime <= (t.audio_timestamp_end || 999);
                   return (
-                    <div key={t.id} className={`turn ${t.speaker} ${isTurnActive ? 'active-turn' : ''}`}>
+                    <div key={t.id} id={`tur-${t.turn_number}`} className={`turn ${t.speaker}`}>
                       <div className="turn-meta">
                         <strong>{t.speaker === 'ai' ? '🤖 AI Mülakatçı' : `👤 ${data.application.candidate_name}`}</strong>
-                        <button
-                          type="button"
-                          className="timestamp-btn"
-                          onClick={() => {
-                            setVideoTime(t.audio_timestamp_start || 0);
-                            setIsPlaying(true);
-                          }}
-                          title="Bu konuşma anına videoda atla"
-                        >
-                          ⏱️ {formatSec(t.audio_timestamp_start || 0)} - {formatSec(t.audio_timestamp_end || 0)}
-                        </button>
+                        <span className="muted" style={{ fontSize: '11px' }} title="Sunucu kayıt zamanı">
+                          Tur {t.turn_number} · {clock(t.created_at)}
+                        </span>
                       </div>
                       {t.transcript_text}
                     </div>
@@ -3396,6 +3385,7 @@ function CompanyReportView({ csrf }: { csrf: string }) {
                   {asm.evidence_items?.map((ev: any) => (
                     <div key={ev.id} className="evidence-quote">
                       <strong>Kanıt Alıntısı:</strong> "{ev.quote}"
+                      {ev.turn_number ? <> <a href={`#tur-${ev.turn_number}`} className="evidence-link" onClick={e => { e.preventDefault(); document.getElementById(`tur-${ev.turn_number}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>→ Tur {ev.turn_number}</a></> : null}
                     </div>
                   ))}
                   {asm.revised_by_email && (
@@ -3635,6 +3625,7 @@ function CompanyCvEvaluationView({ csrf }: { csrf: string }) {
               filteredApps.map(app => {
                 const isSelected = app.id === selectedAppId;
                 const matchStatus = normalizeMatchStatus(app.cv_match_status || app.match_status);
+                const analyzed = Boolean(app.cv_match_status || app.match_status);
                 return (
                   <div
                     key={app.id}
@@ -3650,16 +3641,20 @@ function CompanyCvEvaluationView({ csrf }: { csrf: string }) {
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <strong style={{ fontSize: '14px', color: '#0f172a' }}>{app.candidate_name}</strong>
-                      <span className={`badge ${matchStatus === 'suitable' ? 'active' : matchStatus === 'needs_review' ? 'warning' : 'rejected'}`} style={{ fontSize: '11px' }}>
-                        {matchStatus === 'suitable' ? '✓ Uygun' : matchStatus === 'needs_review' ? '⚠️ İnsan İncelemesi' : '✕ Karşılamıyor'}
-                      </span>
+                      {analyzed ? (
+                        <span className={`badge ${matchStatus === 'suitable' ? 'active' : matchStatus === 'needs_review' ? 'warning' : 'rejected'}`} style={{ fontSize: '11px' }}>
+                          {matchStatus === 'suitable' ? '✓ Uygun' : matchStatus === 'needs_review' ? '⚠️ İnsan İncelemesi' : '✕ Karşılamıyor'}
+                        </span>
+                      ) : (
+                        <span className="badge" style={{ fontSize: '11px' }}>{app.has_cv ? 'Analiz bekliyor' : 'CV yüklenmedi'}</span>
+                      )}
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
                       {app.position_title}
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', fontSize: '11px' }}>
                       <span style={{ color: '#0369a1', fontWeight: 'bold' }}>
-                        Pozisyon Uyumu: %{app.cv_match_percentage ?? 0}
+                        {app.cv_match_percentage != null ? `Pozisyon Uyumu: %${app.cv_match_percentage}` : 'Pozisyon Uyumu: —'}
                       </span>
                       <span className="muted">{new Date(app.created_at).toLocaleDateString('tr-TR')}</span>
                     </div>
@@ -4507,7 +4502,7 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
   // Yeni Üye Ekleme Formu
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<'admin' | 'recruiter' | 'reviewer'>('recruiter');
-  const [newPassword, setNewPassword] = useState('');
+  const [inviteResult, setInviteResult] = useState<{ email: string; setupUrl?: string; emailSent: boolean; invited: boolean } | null>(null);
   const [showAddMember, setShowAddMember] = useState(false);
 
   const loadTeam = () => request<any>('/api/company/team').then(res => setTeam(res.members || []));
@@ -4525,14 +4520,15 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
     setError('');
     setMessage('');
     try {
-      await request('/api/company/team', csrf, {
+      const res = await request<any>('/api/company/team', csrf, {
         email: newEmail,
-        role: newRole,
-        password: newPassword || undefined
+        role: newRole
       });
-      setMessage(`Yeni ekip üyesi (${newEmail}) başarıyla eklendi.`);
+      setInviteResult({ email: res.email, setupUrl: res.setupUrl, emailSent: Boolean(res.emailSent), invited: Boolean(res.invited) });
+      setMessage(res.invited
+        ? `${res.email} ekibe eklendi. Kullanıcı şifresini kendisi belirleyecek.`
+        : `${res.email} zaten kayıtlı bir kullanıcı; şirketinize yetkilendirildi.`);
       setNewEmail('');
-      setNewPassword('');
       setShowAddMember(false);
       await loadTeam();
       await loadAudit();
@@ -4640,6 +4636,28 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
               + Yeni Ekip Üyesi Ekle
             </button>
           </div>
+
+          {inviteResult?.invited && (
+            <div className="card" style={{ marginBottom: '24px', borderLeft: '4px solid #257de0' }} role="status">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '12px' }}>
+                <h2 style={{ margin: 0 }}>Davet oluşturuldu: {inviteResult.email}</h2>
+                <button type="button" className="button secondary" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={() => setInviteResult(null)}>Kapat</button>
+              </div>
+              {inviteResult.emailSent ? (
+                <p className="muted" style={{ margin: '8px 0 0' }}>Şifre belirleme bağlantısı kullanıcının e-posta adresine gönderildi (72 saat geçerli).</p>
+              ) : inviteResult.setupUrl ? (
+                <>
+                  <p className="muted" style={{ margin: '8px 0' }}>
+                    Bu ortamda gerçek e-posta gönderimi kapalı. Aşağıdaki tek kullanımlık bağlantıyı kullanıcıya güvenli bir kanaldan iletin (72 saat geçerli):
+                  </p>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input readOnly value={inviteResult.setupUrl} onFocus={e => e.currentTarget.select()} style={{ flex: 1, fontSize: '12px' }} aria-label="Şifre belirleme bağlantısı" />
+                    <button type="button" className="button secondary" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={() => navigator.clipboard?.writeText(inviteResult.setupUrl!)}>Kopyala</button>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          )}
 
           <div className="card table-wrap" style={{ marginBottom: '24px' }}>
             <table>
@@ -4774,14 +4792,10 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
                     <option value="admin">Şirket Yöneticisi (Admin)</option>
                   </select>
 
-                  <label htmlFor="new-pass" style={{ marginTop: '14px', display: 'block' }}>İlk Giriş Parolası (Opsiyonel):</label>
-                  <input
-                    id="new-pass"
-                    type="text"
-                    value={newPassword}
-                    onChange={e => setNewPassword(e.target.value)}
-                    placeholder="Boş bırakılırsa varsayılan atanır"
-                  />
+                  <p className="muted" style={{ marginTop: '14px', fontSize: '13px' }}>
+                    🔐 Yönetici şifre belirlemez. Kullanıcıya 72 saat geçerli, tek kullanımlık bir davet bağlantısı gönderilir
+                    ve şifresini kendisi oluşturur.
+                  </p>
 
                   <div className="actions" style={{ marginTop: '20px' }}>
                     <button className="button" disabled={busy}>Üyeyi Ekle</button>

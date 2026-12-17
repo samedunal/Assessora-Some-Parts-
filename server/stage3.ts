@@ -1,7 +1,8 @@
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import { pool, transaction } from './db.ts';
-import { newId, hashPassword, createSession, setSessionCookie } from './security.ts';
-import { codeForId, codeHash, mailMode, processEmailJobs } from './email.ts';
+import { randomBytes } from 'node:crypto';
+import { newId, hashPassword, hashToken, createSession, setSessionCookie } from './security.ts';
+import { codeForId, codeHash, mailMode, processEmailJobs, passwordResetTokenForId, publicInvitationBase } from './email.ts';
 import { idFromInvitationToken, invitationHash, invitationToken } from './invitation.ts';
 import { HttpError, ValidationError, uuidPattern } from './validation.ts';
 import { extractTextFromPdf, analyzeCvContent } from './cv-analysis.ts';
@@ -798,7 +799,7 @@ export function registerStage3(
       const reqScores: Record<string, number | null> = {};
       for (const r of reqs) {
         const found = assessments.find(a => a.requirement_id === r.id);
-        reqScores[r.id] = found?.score !== undefined ? Number(found.score) : null;
+        reqScores[r.id] = found?.score !== undefined && found?.score !== null ? Number(found.score) : null;
       }
 
       candidatesComparison.push({
@@ -835,7 +836,7 @@ export function registerStage3(
              c.email AS candidate_email,
              p.id AS position_id, p.title AS position_title, p.current_version AS position_version,
              o.name AS organization_name,
-             s.id AS session_id, s.status AS session_status, s.started_at, s.completed_at, s.duration_seconds,
+             s.id AS session_id, s.status AS session_status, s.started_at, s.completed_at, s.duration_seconds, s.video_asset_url,
              cv.id IS NOT NULL AS has_cv, cv.original_filename AS cv_filename
       FROM applications a
       JOIN candidates c ON c.id = a.candidate_id
@@ -1435,7 +1436,7 @@ export function registerStage3(
 
   app.post('/api/company/team', company(['admin']), route(async (req, res) => {
     const orgId = req.session.organization_id!;
-    const { email, role, password } = req.body || {};
+    const { email, role } = req.body || {};
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       throw new ValidationError('Geçerli bir e-posta adresi girin.');
@@ -1446,14 +1447,25 @@ export function registerStage3(
 
     const result = await transaction(async client => {
       let user = (await client.query<{ id: string }>('SELECT id FROM users WHERE lower(email) = $1', [cleanEmail])).rows[0];
+      let invite: { id: string; token: string } | null = null;
       if (!user) {
-        const pass = String(password || 'Assessora123!').trim();
+        // Sabit/varsayılan şifre yok (#17): hesap tahmin edilemez rastgele bir şifreyle açılır,
+        // kullanıcı kendi şifresini 72 saat geçerli tek kullanımlık davet bağlantısıyla belirler.
         const userId = newId();
         await client.query(`
           INSERT INTO users (id, email, password_hash, development_only)
           VALUES ($1, $2, $3, false)
-        `, [userId, cleanEmail, hashPassword(pass)]);
+        `, [userId, cleanEmail, hashPassword(randomBytes(32).toString('hex'))]);
         user = { id: userId };
+        const tokenId = newId(), token = passwordResetTokenForId(tokenId);
+        await client.query(`
+          INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, purpose)
+          VALUES ($1, $2, $3, now() + interval '72 hours', 'team_invite')
+        `, [tokenId, userId, hashToken(token)]);
+        if (mailMode !== 'disabled') {
+          await client.query("INSERT INTO email_jobs (id, kind, password_reset_id) VALUES ($1, 'password_reset', $2)", [newId(), tokenId]);
+        }
+        invite = { id: tokenId, token };
       }
 
       const existingMem = (await client.query(`
@@ -1476,10 +1488,19 @@ export function registerStage3(
         VALUES ($1, $2, $3, 'team_member_added', 'user', $4, $5, $6)
       `, [newId(), orgId, req.session.actor_id, user.id, JSON.stringify({ email: cleanEmail, role }), 'Yeni ekip üyesi eklendi/yetkilendirildi.']);
 
-      return { ok: true, email: cleanEmail, role };
+      return { ok: true, email: cleanEmail, role, invite };
     });
 
-    res.status(201).json(result);
+    if (result.invite && mailMode !== 'disabled') void processEmailJobs().catch(() => console.error('E-posta işi işlenemedi.'));
+    const base = publicInvitationBase() || `${req.protocol}://${req.get('host')}`;
+    const setupUrl = result.invite ? `${base}/sirket/sifre-sifirla/${result.invite.id}/${result.invite.token}` : null;
+    res.status(201).json({
+      ok: true, email: result.email, role: result.role,
+      invited: Boolean(result.invite),
+      emailSent: Boolean(result.invite) && mailMode === 'smtp',
+      // Bağlantı yalnız gerçek e-posta gönderimi yokken (test/disabled) yöneticiye gösterilir.
+      ...(setupUrl && mailMode !== 'smtp' ? { setupUrl } : {})
+    });
   }));
 
   app.put('/api/company/team/:membershipId', company(['admin']), route(async (req, res) => {

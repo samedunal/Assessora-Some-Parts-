@@ -181,3 +181,66 @@
 .text-button{display:block;border:0;background:none;color:#172d52;padding:10px 0 0;font-weight:600;text-align:left}.text-button:hover{text-decoration:underline}.text-button:disabled{opacity:.55;cursor:wait}.success{background:#eef8f1;border:1px solid #bbddc5;padding:12px 14px;border-radius:7px;color:#245c36;margin:0 0 18px}.auth-reset-card{width:min(100%,480px)}.auth-reset-card label{display:block;font-size:13px;font-weight:600;margin:18px 0 7px}.auth-reset-card input{width:100%;border:1px solid #cbd3de;border-radius:7px;padding:11px 12px;margin-bottom:8px}.auth-reset-card input:focus{outline:2px solid #a5bad8;outline-offset:1px}.auth-reset-card .button{margin-top:14px}
 
 .interviewer-subtitle{position:absolute;left:12px;right:12px;bottom:50px;max-height:74px;overflow:hidden;padding:9px 12px;border:1px solid rgba(148,163,184,.24);border-radius:9px;background:rgba(15,23,42,.88);color:#f8fafc;font-size:12px;line-height:1.5;text-align:center;backdrop-filter:blur(8px)}.speech-auto-send{font-size:12px;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:7px;padding:7px 10px}
+
+/* ---- Analitik ve grafikler ---- */
+.viz{position:relative}
+.viz-svg{width:100%;height:auto;display:block;overflow:visible}
+.viz-axis{font-size:11px;fill:#64748b}
+.viz-value{font-size:12px;font-weight:700;fill:#0f172a}
+.viz-label{font-size:13px;font-weight:600;fill:#17233a}
+.viz-empty{color:#65738a;text-align:center;padding:28px 10px;margin:0}
+.viz-tip{position:absolute;transform:translate(-50%,calc(-100% - 12px));background:#0f172a;color:#fff;border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.45;pointer-events:none;white-space:nowrap;z-index:5;box-shadow:0 6px 18px #0f172a33;display:flex;flex-direction:column}
+.viz-tip strong{font-size:12px}
+.viz-tip span{color:#cbd5e1}
+.bar-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+.bar-list li{outline:none;border-radius:6px;padding:2px 4px;margin:0 -4px}
+.bar-list li:hover,.bar-list li:focus-visible{background:#f1f5f9}
+.bar-list-head{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:#334155;margin-bottom:5px}
+.bar-list-head strong{color:#0f172a}
+.bar-track{height:10px;background:#eef2f7;border-radius:4px;overflow:hidden}
+.bar-fill{height:100%;border-radius:0 4px 4px 0;transition:width .4s ease}
+.bar-detail{display:block;color:#64748b;font-size:11px;margin-top:3px}
+.viz-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px}
+.viz-legend-item{display:inline-flex;align-items:center;gap:7px;border:0;background:none;padding:2px 0;font-size:13px;color:#334155;transition:opacity .15s}
+.viz-legend-item.dim{opacity:.35}
+.viz-legend-item.static{cursor:default;color:#64748b}
+.viz-swatch{width:11px;height:11px;border-radius:50%;display:inline-block}
+.viz-swatch.hollow{background:#fff;border:2px solid #94a3b8;width:9px;height:9px}
+.analytics-grid{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:20px;margin-bottom:24px}
+.analytics-grid .card h2{margin-bottom:6px}
+.card-sub{font-size:12px;color:#64748b;margin:0 0 16px}
+.kpi-inline{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid #eef2f7}
+.kpi-inline div{font-size:12px;color:#64748b}
+.kpi-inline strong{display:block;font-size:18px;color:#0f172a}
+@media(max-width:1100px){.analytics-grid{grid-template-columns:1fr}}
+
+/* ---- Yazdırma / PDF ---- */
+@media print{
+  .sidebar,.topbar,.no-print,button{display:none!important}
+  .shell{display:block}
+  .content{max-width:none;padding:0}
+  body,:root{background:#fff}
+  .card{box-shadow:none;break-inside:avoid}
+  a{text-decoration:none;color:inherit}
+  [style*="overflow"]{max-height:none!important;overflow:visible!important}
+}
+
+/* Rapor: oturum kaydı kartı */
+.recording-empty{display:flex;gap:14px;align-items:flex-start;padding:16px;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc}
+.session-facts{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 0}
+.session-facts div{background:#f8fafc;border-radius:6px;padding:8px 10px}
+.session-facts dt{font-size:11px;color:#64748b;margin:0}
+.session-facts dd{margin:2px 0 0;font-size:13px;font-weight:600;color:#172b50}
+.evidence-link{font-size:12px;margin-left:6px;white-space:nowrap}
+@media (max-width:900px){.session-facts{grid-template-columns:repeat(2,1fr)}}
+
+/* Analitik araç çubuğu ve KPI şeridi (#56) */
+.analytics-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 12px}
+.analytics-toolbar-controls{display:flex;gap:8px;align-items:center}
+.analytics-toolbar-controls select{padding:8px 10px;border-radius:6px;border:1px solid #cbd5e1;min-width:220px}
+.analytics-toolbar-controls .button{padding:8px 14px;font-size:13px;text-decoration:none}
+.kpi-strip{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:16px}
+.kpi-strip>div{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;font-size:12px;color:#64748b}
+.kpi-strip strong{display:block;font-size:20px;color:#172b50;font-variant-numeric:tabular-nums;margin-bottom:2px}
+@media (max-width:1100px){.kpi-strip{grid-template-columns:repeat(3,1fr)}}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
