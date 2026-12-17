@@ -381,7 +381,7 @@ function CandidateVerify({ csrf }: { csrf: string; refresh: () => Promise<void> 
             </form>
 
             <p className="muted" style={{ fontSize: '11px', marginTop: '20px' }}>
-              Kod gelmediyse lütfen spam klasörünüzü kontrol edin.
+              Kod yalnızca bir şirketin başvurusuna eklediği aday e-posta adreslerine gönderilir. Kod gelmediyse e-posta adresinizi ve spam klasörünüzü kontrol edin.
             </p>
           </div>
         </div>
