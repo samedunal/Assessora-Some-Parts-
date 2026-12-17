@@ -1,0 +1,49 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Length 660 >>
+stream
+BT /F2 18 Tf 50 790 Td (Derya Tunç) Tj ET
+BT /F1 10.5 Tf 50 762 Td 15 TL
+(E-posta: derya.tunc@example.com | Izmir) Tj T*
+/F2 12 Tf (Özet) Tj T* /F1 10.5 Tf
+(Operasyon verisiyle karar destek çalismalari yapan analist.) Tj T*
+/F2 12 Tf (Is Deneyimi) Tj T* /F1 10.5 Tf
+(Veri Analisti - Lojistik A.S. \(2023 - Günümüz\)) Tj T*
+(- Python ile rota ve teslimat verisi analizi.) Tj T*
+(- Gecikme vakalarinda vaka analizi ve problem çözme oturumlari yürüttüm.) Tj T*
+/F2 12 Tf (Egitim) Tj T* /F1 10.5 Tf
+(Dokuz Eylül Üniversitesi - Matematik \(2018 - 2022\)) Tj T*
+/F2 12 Tf (Yetenekler) Tj T* /F1 10.5 Tf
+(Python, Pandas, Vaka Analizi, Problem Çözme, Tableau) Tj T*
+ET
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000251 00000 n 
+0000000348 00000 n 
+0000000450 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1161
+%%EOF
