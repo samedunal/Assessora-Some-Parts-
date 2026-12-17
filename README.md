@@ -1,95 +1,120 @@
-# Mülakat — yerel geliştirme
+# Assessora — Kanıta Dayalı Yapay Zeka Destekli Mülakat ve Aday Değerlendirme Platformu
 
-React + TypeScript arayüzü, Express + TypeScript API'si ve PostgreSQL veritabanı. Pozisyon, aday/CV ve manuel davet akışları çalışır. SMTP ile giriş kodu ve davet gönderimi uygulanmıştır; bu makinede SMTP hesabı henüz yapılandırılmadığından gerçek gönderim doğrulanmamıştır. Yerel `.env` açıkça `MAIL_MODE=test` kullanır: gerçek e-posta göndermez, kod yalnız doğrulama ekranında görünür. AI, sesli görüşme, Zoom, avatar, video kaydı ve değerlendirme puanı yoktur. Üretim için kalan güvenlik ve operasyon çalışmaları vardır.
+Assessora, şirketlerin pozisyona özel yetkinlikleri tanımladığı, adayları CV'den mülakata kadar **kanıta dayalı** değerlendirdiği ve son kararı **insanın verdiği** bir işe alım platformudur. Bilişim Sistemleri Mühendisliği bitirme projesidir.
 
-## Bu makinedeki durum
+Temel ilkeler:
 
-- Windows 11 Pro; PostgreSQL 18.3 kurulu. Docker kurulu değil, WSL Ubuntu duruyor. Docker kurulumu gerekmedi.
-- Kullanıcıya ait yerel PostgreSQL kümesi `data/postgres18` altında oluşturuldu. Yalnız `127.0.0.1:5432` üzerinde dinler; Windows servisi olarak kayıtlı değildir. Yeniden başlatmadan sonra aşağıdaki `pg_ctl start` komutu gerekir.
-- `.env` içinde yerel bağlantı ayarları var ve git dışında tutuluyor. Parola README'ye yazılmadı.
-- `assessora` veritabanına migration ve **yalnız bir kez** SQLite aktarımı uygulandı. Kaynak `data/assessora.db` ve tutarlı yedek `data/backups/assessora-before-postgres-2026-10-25.db` korunuyor.
-- İlk SQLite aktarımındaki kalıcı kayıtlar: şirket 1, kullanıcı 1, üyelik 1. Sonradan oluşturulan aday/pozisyon/başvurular korunur; sayıları değişebilir. Eski oturumlar ve kısa ömürlü kodlar taşınmadı.
-- İkinci aşama öncesi PostgreSQL yedeği `data/backups/assessora-before-stage2-2026-10-25.dump` dosyasında korunur. `002_application_invitation.sql` eklemeli migration olarak uygulandı; aktarılan hesap ve kayıtlar sıfırlanmadı.
-- Aktarılan geliştirme şirket hesabıyla gerçek API girişi ve paneli doğrulandı; şifresi değiştirilmedi. PostgreSQL `pg_ctl restart` sonrası API bağlantısının geri geldiği kontrol edildi.
-- E-posta aşaması öncesi yedek `data/backups/assessora-before-email-2026-10-25.dump` alındı. `003_email_delivery.sql` eklemeli migration uygulandı. Bu kontrol sırasında gerçek veritabanında şirket 1, kullanıcı 1, üyelik 1, aday 1, pozisyon 1, başvuru 1, davet 0 ve migration 3 vardı; mevcut kayıtlar sıfırlanmadı.
+- **Kanıt:** Her yetkinlik puanı transkriptteki bir alıntıya ve tura bağlanır. Kanıt yoksa puan uydurulmaz; zorunlu yetkinlikte kanıt eksikse genel puan hesaplanmaz (AC-07).
+- **İnsan gözetimi:** Yapay zeka çıktısı karar desteğidir. Değerlendirici puanı gerekçesiyle düzeltebilir, aday itiraz edebilir ve her değişiklik denetim kaydına yazılır.
+- **Biyometrik çıkarım yok:** Görünüş, ses tonu veya duygu üzerinden kişilik ya da yetkinlik çıkarımı yapılmaz.
+- **Şirket izolasyonu:** Her kayıt şirket kimliğiyle kapsamlanır. Birleşik yabancı anahtarlar çapraz şirket ilişkisini veritabanı seviyesinde reddeder.
 
-## Bu makinede başlatma (PowerShell)
+## Özellik durumu
 
-```powershell
-& 'C:\Program Files\PostgreSQL\18\bin\pg_ctl.exe' -D 'C:\Users\Azra\Assessora\data\postgres18' status
-# Sunucu durmuşsa:
-& 'C:\Program Files\PostgreSQL\18\bin\pg_ctl.exe' -D 'C:\Users\Azra\Assessora\data\postgres18' -l 'C:\Users\Azra\Assessora\data\postgres18.log' -o '-h 127.0.0.1 -p 5432' start
-& 'C:\Program Files\PostgreSQL\18\bin\pg_isready.exe' -h 127.0.0.1 -p 5432
-npm run dev
+Durum ölçeği: **Gerçek** (uçtan uca çalışır, veritabanına dayanır) · **Kısmi** (çalışır, eksik parçası belirtilmiştir) · **Demo** (arayüz akışı var, arkasındaki motor simülasyondur) · **Ayrı modül** (proje ekibinin diğer üyeleri tarafından ayrı geliştirilir).
+
+| Alan | Durum | Açıklama |
+|---|---|---|
+| Şirket girişi, roller (yönetici / işe alım uzmanı / değerlendirici), CSRF, oturum | Gerçek | Rol bazlı yetkilendirme sunucu tarafında uygulanır |
+| Şifre sıfırlama ve ekip daveti | Gerçek | Tek kullanımlık, süreli bağlantılar; sabit veya varsayılan şifre yoktur |
+| Pozisyon, ağırlıklı yetkinlikler (%100), sürümleme | Gerçek | Başvuru ve davet, oluşturuldukları plan sürümüne bağlıdır |
+| Aday ve başvuru yönetimi, PDF CV yükleme | Gerçek | Çok katmanlı PDF doğrulaması; CV'ler herkese açık dizinde tutulmaz |
+| CV ön değerlendirme (B05) | Kısmi | Kural tabanlı eşleştirme motoru: alıntılı Tam / Kısmi / Eksik matrisi. LLM katmanı yol haritasında (#27) |
+| Davet hazırlama ve e-posta gönderimi (B06) | Gerçek | Kalıcı e-posta iş kuyruğu, durum takibi, SMTP veya test modu |
+| Aday e-posta koduyla giriş (C01–C04) | Gerçek | 6 haneli tek kullanımlık kod, süre ve deneme sınırları |
+| İşe alım analitiği (B02) | Gerçek | Huni, puan dağılımı, yetkinlik ortalamaları, süre ve kalite metrikleri, pozisyon filtresi, CSV dışa aktarma |
+| Aday karşılaştırma (B07) | Gerçek | Yetkinlik profili grafiği, puan farkları ve veriye dayalı öneri |
+| Mülakat raporu (B08) | Kısmi | Transkript, kanıt–tur bağlantısı, insan revizyonu ve PDF çıktısı gerçek. Ses/video kaydı canlı mülakat modülünden gelecek |
+| İtiraz ve insan incelemesi (B09, C11) | Gerçek | Gerekçeli karar, puan revizyonu, denetim kaydı |
+| Ekip, ayarlar, denetim kayıtları (B10) | Gerçek | |
+| Canlı mülakat odası (C05–C09, C12) | Ayrı modül | Bu depodaki mülakat odası bir **simülasyondur**. Gerçek sesli/görüntülü mülakat modülü ayrı geliştirilir ve entegre edilecektir |
+| Mülakat puanlama motoru | Demo | Şu an kural tabanlı; içerik tabanlı LLM değerlendirmesi yol haritasında (#1, #34) |
+| Uygulamalı görev çalıştırma (C08) | Demo | Kod ve SQL izole ortamda çalıştırılmıyor (#2, #37, #38) |
+
+Ayrıntılı gereksinim karşılama tablosu: [docs/requirements-stage3.md](docs/requirements-stage3.md).
+
+## Mimari
+
+```
+React 19 + Vite 7 (client/)  ──HTTP/JSON + CSRF──▶  Express 5 + TypeScript (server/)  ──pg──▶  PostgreSQL 18
+                                                         │
+                                                         ├─ e-posta iş kuyruğu (email_jobs) → SMTP / test taşıyıcısı
+                                                         ├─ CV analizi (pdfjs-dist metin çıkarımı + kural motoru)
+                                                         └─ denetim kaydı (audit_logs)
 ```
 
-Tarayıcıda `http://127.0.0.1:5173` adresini açın. Vite 5173, API 3001 kullanır. **`.env` değiştirildiğinde çalışan `npm run dev` sürecini tamamen durdurup yeniden başlatın.** Vite arayüzü kendi kendine yenilense de API eski SMTP ayarlarıyla çalışmaya devam edebilir. Aktarılan geliştirme şirket hesabının kimlik bilgileri değişmedi; yeni varsayılan hesap oluşturulmadı. Otomatik tarayıcı testi ayrı geçici veritabanında yapılır.
+| Katman | Teknoloji |
+|---|---|
+| İstemci | React 19, React Router 7, TypeScript 5.9, Vite 7; bağımlılıksız SVG grafikler (`client/charts.tsx`) |
+| Sunucu | Node.js, Express 5, TypeScript (tsx), parametreli SQL (`pg`) |
+| Veritabanı | PostgreSQL 18, sürümlü SQL migration'ları (`pg-migrations/`) |
+| E-posta | nodemailer; `disabled` / `test` / `smtp` modları ([docs/eposta-kurulumu.md](docs/eposta-kurulumu.md)) |
+| Dağıtım | Dockerfile, `compose.yaml`, Caddy (otomatik HTTPS ters vekil) |
+| Test | `node:test` birim testleri, gerçek PostgreSQL ile entegrasyon testleri, playwright-core ile tarayıcı testi |
 
-## E-posta modu ve SMTP kurulumu
+Klasör yapısı:
 
-Üç mod vardır: `MAIL_MODE=disabled` tüm gönderimi kapatır; `MAIL_MODE=test` yalnız `NODE_ENV=development` ile çalışır, gerçek e-posta göndermez ve aday kodunu yerel doğrulama ekranında gösterir; `MAIL_MODE=smtp` gerçek SMTP aktarımını kullanır. Test modu üretimde açılamaz. Gerçek modda kod API yanıtında, ekranda veya loglarda bulunmaz. Her iki gönderim türünde de iş durumu PostgreSQL `email_jobs` tablosuna kaydedilir.
-
-Gerçek gönderimi kurmak için kendi seçtiğiniz SMTP sağlayıcısında hesap açın, sağlayıcının istediği uygulama parolasını veya SMTP kimlik bilgilerini oluşturun ve gönderen adresini/alan adını doğrulayın. Sağlayıcının gerektirdiği DNS kayıtlarını (ör. SPF/DKIM) yapılandırın. Parolayı sohbete veya git'e yazmayın. Yalnız git tarafından dışlanan yerel `.env` dosyasında şu değerleri ayarlayın:
-
-```dotenv
-MAIL_MODE=smtp
-SMTP_HOST=smtp.saglayici.example
-SMTP_PORT=587
-SMTP_USER=your-smtp-username
-SMTP_PASSWORD=your-smtp-app-password
-MAIL_FROM=dogrulanmis-gonderici@example.com
-APP_PUBLIC_URL=https://yayindaki-uygulama.example
-CODE_SIGNING_KEY=en-az-32-karakterlik-kalici-rastgele-gizli-anahtar
+```
+client/          React arayüzü (main.tsx, charts.tsx, styles.css)
+server/          API rotaları (index.ts, stage2.ts, stage3.ts), CV analizi, e-posta, güvenlik, demo verisi
+pg-migrations/   Sürümlü veritabanı şeması
+integration/     Entegrasyon ve tarayıcı testleri (geçici veritabanı kullanır)
+docs/            Mimari, gereksinimler, kurulum notları
 ```
 
-Port `465` doğrudan TLS, diğer portlar zorunlu STARTTLS kullanır. `CODE_SIGNING_KEY` değiştirilirse bekleyen kodlar doğrulanamaz; gizli ve kalıcı tutun. `INVITATION_SIGNING_KEY` de davet bağlantılarının sürekliliği için kalıcı olmalıdır. `APP_PUBLIC_URL` davet e-postasındaki bağlantının taban adresidir. SMTP modunda davet göndermek için dışarıdan erişilebilir **HTTPS** adresi gerekir; `localhost` başka cihazlarda çalışmaz. Şu anki yerel uygulama yalnız `127.0.0.1` üzerinde dinler. Gerçek dış erişim için HTTPS ters vekil, alan adı ve dağıtım ayrıca kurulmalıdır; bu kurulum yapılmadı.
+## Kurulum
 
-`.env` değişiminden sonra uygulamayı yeniden başlatın. `npm run mail:check` yalnız yerel `.env` dosyasını yükleyip kaynak eşleşmesini, port/TLS seçimini, SMTP bağlantısını ve kimlik doğrulamasını sınar. Başarısızlıkta güvenli hata kodu, SMTP yanıt kodu ve aşamayı gösterir; parola veya sunucunun ham hata metnini yazdırmaz. Komut **e-posta göndermez** ve gönderen yetkisini veya gelen kutusuna teslimi doğrulamaz. Ardından sizin seçeceğiniz bir test adresini şirket panelinden aday olarak ekleyin, kod isteyin ve gelen kutusunda kodu görüp giriş yapın. Aynı adrese yalnız sizin başlattığınız bir daveti göndererek önizleme, sağlayıcı kabulü ve gelen kutusunu ayrı ayrı kontrol edin. Mevcut adaylara toplu gönderim yapmayın.
+Gereksinimler: Node.js 22 veya üzeri ve PostgreSQL 16 veya üzeri. Docker isteğe bağlıdır.
 
-Kod 10 dakika geçerli ve tek kullanımlıktır. Doğrulama ekranındaki **Kodu yeniden iste** işlemi önceki kodları geçersiz kılar. Aynı e-posta için 10 dakikada en fazla üç, aynı IP için saatte en fazla yirmi istek; kod başına en fazla beş yanlış deneme vardır. Kayıtlı ve kayıtsız adresler gerçek modda aynı genel yanıtı alır. Test modunda görünen kod yalnız yerel geliştirme kolaylığıdır.
-
-Davet **Hazırlandı** durumunda başlar. Yetkili şirket çalışanı önizlemede alıcı, şirket, pozisyon, son katılım ve bağlantıyı gördükten sonra **E-posta ile gönder** düğmesine basar. Gönderim durumları: bekliyor, gönderiliyor, sağlayıcı kabul etti, başarısız ve belirsiz. **Sağlayıcı kabulü gelen kutusuna teslim kanıtı değildir.** Başarısız iş elle tekrar başlatılabilir; sonucu belirsiz iş kontrolsüz otomatik tekrarlanmaz. Aynı davet için tek kalıcı iş kullanılır. İptal edilmiş veya süresi dolmuş davet gönderilemez. İptal işlemi daha önce kabul edilmiş e-postayı geri alamaz, fakat bağlantıyı geçersiz kılar.
-
-## Tarayıcıda ikinci aşamayı deneme
-
-1. `/sirket/giris` ekranında mevcut geliştirme şirket hesabınızla giriş yapın. Şifreyi bilmiyorsanız hesabı sıfırlamayın; ayrı test veritabanında `npm run test:browser` akışı doğrular.
-2. **Yeni pozisyon** oluşturun. Yetkinlik ağırlıklarını toplam `%100` yapın; **Zorunlu** işaretiyle zorunlu ve tercih edilenleri ayırın.
-3. Pozisyon detayında **Düzenle** ile durumu **Aktif** yapın. İçerik veya yetkinlik değişikliği değerlendirme planının yeni sürümünü oluşturur.
-4. **Aday ekle** ile ad, e-posta ve pozisyon seçip başvuru oluşturun. Aynı e-posta aynı pozisyona yeniden eklenirse açık hata gösterilir. Başka şirketteki adayın başvuruya özel adı görünmez.
-5. Başvuru detayından en fazla 5 MB PDF CV yükleyin. **Yüklendi · İnceleme bekliyor** durumunu ve yetkili PDF açma bağlantısını kontrol edin. CV herkese açık dizinde değildir; yüklenen dosya bu sürümde değiştirilemez.
-6. **Davet hazırla** ile tahmini süre ve son katılım tarihini girin. Önizlemede alıcıyı, şirketi, pozisyonu, saat dilimli son katılım tarihini ve bağlantıyı kontrol edin. Yerel test modundaysanız **E-posta ile gönder** düğmesi yalnız sahte taşıyıcıyı çalıştırır; gerçek e-posta gitmez. Gerçek SMTP modu ve dış HTTPS adresi kurulmadan gerçek davet göndermeyin.
-7. Yerel test bağlantısını özel tarayıcı penceresinde açın. Şirket panelinde başvuruya eklediğiniz adayın e-posta adresini girip **Kod iste** deyin. Test modunda kod sonraki ekranda görünür; gerçek SMTP modunda kodu gelen kutusunda arayın. Kodu girip **Doğrula** deyin. Daveti, başvuru detayını ve **Başvurularım** panelindeki açık daveti görün. Yalnız bağlantı, giriş olmadan daveti açmaz.
-8. Şirket ekranından daveti iptal ettiğinizde aday bağlantısı kapanır. Pozisyon kapatılırsa açık davetler de iptal edilir. Bu ekranda mülakat başlatılmaz.
-
-Gerçek veritabanında deneme yaparsanız oluşan aday ve CV kayıtları kalıcıdır. Otomatik tarayıcı ve entegrasyon testleri ayrı geçici PostgreSQL veritabanları kullanır.
-
-Bu makinede SMTP hesabı henüz yapılandırılmadığından hiçbir adrese gerçek kod veya davet gönderilmez. Test modunda kodu görmeden sayfayı yenilerseniz giriş ekranına dönüp yeniden kod isteyin; istek sınırına dikkat edin.
-
-## Kontroller
-
-```powershell
-npm run migrate
-npm test
-npm run test:integration
-npm run test:browser
-npm run build
+```bash
+npm install
+cp .env.example .env          # DATABASE_URL, gizli anahtarlar ve MAIL_MODE değerlerini düzenleyin
+# PostgreSQL'i Docker ile çalıştırmak isterseniz:
+docker compose up -d postgres
+npm run migrate               # tekrar çalıştırılabilir
+npm run dev                   # arayüz http://127.0.0.1:5173, API 3001
 ```
 
-`migrate` tekrar çalıştırılabilir. `test:integration` ve `test:browser` geçici, ayrı PostgreSQL veritabanları oluşturup test sonunda kaldırır; **aktarılan `assessora` veritabanını değiştirmez**. Testlerde `MAIL_MODE=test` sahte taşıyıcısı kullanılır; gerçek kişilere e-posta gönderilmez. Tarayıcı testi Microsoft Edge'i başsız modda kullanır; 3001 ve 5173 portlarının boş olması gerekir. Bu yüzden `npm run dev` çalışıyorsa önce durdurun, testten sonra yeniden başlatın. Testler şirket/aday izolasyonu, rol, kod süresi/tek kullanım/yeniden istek/yanlış deneme sınırı, ağırlık, özel PDF erişimi, davet iptali/süresi, gönderim işi başarısızlığı/tekrar denemesi/belirsiz sonuç ve React ekran akışını kapsar.
+Yerel geliştirmede `.env` içinde `NODE_ENV=development` ve `MAIL_MODE=test` önerilir. Bu modda gerçek e-posta gönderilmez; aday kodu ve şifre belirleme bağlantıları ekranda gösterilir. `.env` değiştiğinde `npm run dev` sürecini yeniden başlatın.
 
-## Aktarımı başka bir boş veritabanında yineleme
+### Demo verisi
 
-Mevcut `assessora` veritabanına aşağıdaki aktarımı **tekrar uygulamayın**. Yalnız yeni ve boş bir hedef veritabanında, o veritabanına işaret eden `.env` ile:
-
-```powershell
-npm run migrate
-npm run import:sqlite -- data/backups/assessora-before-postgres-2026-10-25.db
+```bash
+npm run seed:demo
 ```
 
-İçe aktarma, hedefte herhangi bir kalıcı kayıt varsa işlem yapmadan durur. Veri tek veritabanı işleminde aktarılır ve tablo sayıları karşılaştırılır. Kaynak SQLite dosyası silinmez. Seed komutları aktarım sırasında çalıştırılmaz.
+Bu komut yalnız **yerel geliştirme veritabanı** içindir: veritabanındaki ilk şirketi "Atlas Teknoloji A.Ş." adıyla demo şirketine dönüştürür. Ardından 3 pozisyon, 10 aday, gerçek PDF CV'ler ve analizleri, transkriptler, kanıtlı puanlar, bir itiraz ve bir insan revizyonu oluşturur. Tekrar çalıştırılabilir; kayıtları çoğaltmaz. Demo hesaplarının şifresi `server/seed-pdf-demo.ts` içinde tanımlıdır. Üretim koruması ve ayrı demo veritabanı #66'da planlanmıştır.
 
-## Başka bir makinede Docker seçeneği
+| Hesap | Rol |
+|---|---|
+| `admin@atlasteknoloji.com` | Yönetici |
+| `ik@atlasteknoloji.com` | İşe alım uzmanı |
+| `degerlendirici@atlasteknoloji.com` | Değerlendirici |
 
-Docker Desktop varsa [compose.yaml](compose.yaml) kullanılabilir: `.env.example` dosyasını `.env` olarak kopyalayın, `POSTGRES_PASSWORD` ile `DATABASE_URL` içindeki parolayı aynı güçlü değerle değiştirin, `docker compose up -d postgres` çalıştırın. Ardından boş veritabanına migration ve gerekirse bir kez aktarım uygulayın. Docker bu makinede kurulu değildir.
+## Testler
 
-Kaynak gereksinim eşlemesi [docs/requirements-stage1.md](docs/requirements-stage1.md), mimari ve açık kararlar [docs/architecture.md](docs/architecture.md) içindedir.
+```bash
+npm test                  # birim testleri
+npm run test:integration  # geçici PostgreSQL veritabanında entegrasyon testleri
+npm run test:browser      # başsız tarayıcıyla uçtan uca akış (3001 ve 5173 portları boş olmalı)
+npm run build             # tip denetimi + üretim derlemesi
+```
+
+Entegrasyon ve tarayıcı testleri kendi geçici veritabanlarını oluşturup sonunda siler; geliştirme veritabanına dokunmaz.
+
+## Bilinen sınırlamalar
+
+- Mülakat odası bu depoda simülasyondur. Ses/video kaydı, gerçek zamanlı ses ve zaman damgalı transkript, ayrı geliştirilen canlı mülakat modülüyle gelecektir (#3, #4, #30, #31, #39, #40).
+- Mülakat puanları ve soru üretimi kural tabanlıdır; LLM tabanlı içerik değerlendirmesi henüz bağlanmadı (#1, #5, #27, #34).
+- Uygulamalı görevde kod ve SQL gerçekten çalıştırılmaz (#2).
+- Bazı birim testleri üretim kodunu doğrudan çağırmıyor (#15).
+
+Tüm iyileştirme planı ve yol haritası GitHub Issues'ta ana takip issue'su #63 altında toplanmıştır.
+
+## Belgeler
+
+- [docs/architecture.md](docs/architecture.md): kapsam, açık kararlar, alan sınırları
+- [docs/requirements-stage3.md](docs/requirements-stage3.md): ekran ve gereksinim karşılama durumu
+- [docs/requirements-stage1.md](docs/requirements-stage1.md): ilk aşama gereksinim eşlemesi
+- [docs/eposta-kurulumu.md](docs/eposta-kurulumu.md): e-posta modları ve SMTP kurulumu
+- [docs/windows-kurulum-notlari.md](docs/windows-kurulum-notlari.md): Windows geliştirme makinesi notları ve SQLite aktarımı
