@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { pool, transaction } from './db.ts';
 import { newId, hashPassword, hashToken, verifyPassword, createSession, findSession, setSessionCookie, csrfValid } from './security.ts';
 import { parsePosition, ValidationError, HttpError, uuidPattern } from './validation.ts';
+import { POSITION_TEMPLATES, suggestRequirements } from './competency-catalog.ts';
 import { registerStage2 } from './stage2.ts';
 import { registerStage3 } from './stage3.ts';
 import { invitationHash } from './invitation.ts';
@@ -293,6 +294,13 @@ app.get('/api/company/analytics/export.csv',requireCompany(),asyncRoute(async(re
   res.setHeader('Cache-Control','no-store');
   res.send('﻿'+[header.map(cell).join(';'),...lines].join('\r\n'));
 }));
+// Rol şablonları ve iş ilanından yetkinlik önerisi (#68). Öneri insan onayına sunulur; kayıt yapılmaz.
+app.get('/api/company/position-templates',requireCompany(['admin','recruiter']),(_req,res)=>{res.json({templates:POSITION_TEMPLATES});});
+app.post('/api/company/positions/suggest-requirements',requireCompany(['admin','recruiter']),asyncRoute(async(req,res)=>{
+  const title=String(req.body?.title||'').trim(),description=String(req.body?.description||'').trim();
+  if(title.length>160||description.length>10000||(title.length+description.length)<10) return res.status(400).json({error:'Öneri için pozisyon başlığı ve iş tanımı girin.'});
+  res.json({suggestions:suggestRequirements(title,description)});
+}));
 app.get('/api/company/positions',requireCompany(),asyncRoute(async(req,res)=>{
   const {rows}=await pool.query('SELECT p.id,p.title,p.status,p.created_at,count(a.id)::int AS applicant_count FROM positions p LEFT JOIN applications a ON a.position_id=p.id AND a.organization_id=p.organization_id WHERE p.organization_id=$1 GROUP BY p.id ORDER BY p.created_at DESC',[req.session.organization_id]);
   res.json({positions:rows,role:req.membership?.role,organization:req.membership?.name});
@@ -320,33 +328,19 @@ app.post('/api/candidate/code/request',asyncRoute(async(req,res)=>{
   if(!mailFormat.test(email)||email.length>254) return res.status(400).json({error:'Geçerli bir e-posta adresi girin.'});
   if(mailMode==='disabled') return res.status(503).json({error:'E-posta gönderimi yapılandırılmadı.'});
   const emailHash=limitHash('email',email),ipHash=limitHash('ip',req.ip||'unknown');
-  const isDevOrTest=mailMode==='test';
-  const maxEmailCount=isDevOrTest?40:3;
-  const maxIpCount=isDevOrTest?150:20;
+  // AUTH: e-posta başına 10 dakikada 3, IP başına saatte 20 istek. Yalnız geliştirmede ve açıkça istenirse gevşetilir.
+  const relaxed=process.env.NODE_ENV==='development'&&mailMode==='test'&&process.env.CODE_RATE_LIMIT_RELAXED==='true';
+  const maxEmailCount=relaxed?40:3;
+  const maxIpCount=relaxed?150:20;
   const result=await transaction(async client=>{
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[emailHash]);
     const counts=await client.query<{email_count:number;ip_count:number}>(`SELECT count(*) FILTER (WHERE email_hash=$1 AND created_at>now()-interval '10 minutes')::int AS email_count,
       count(*) FILTER (WHERE ip_hash=$2 AND created_at>now()-interval '1 hour')::int AS ip_count FROM code_request_limits`,[emailHash,ipHash]);
     if(counts.rows[0].email_count>=maxEmailCount||counts.rows[0].ip_count>=maxIpCount)return {limited:true,codeId:null};
     await client.query('INSERT INTO code_request_limits (id,email_hash,ip_hash) VALUES ($1,$2,$3)',[newId(),emailHash,ipHash]);
-    let candidate=(await client.query<{id:string}>('SELECT id FROM candidates WHERE lower(email)=$1',[email])).rows[0];
-    if(!candidate){
-      const rawName=email.split('@')[0].replace(/[0-9._-]+/g,' ').trim().replace(/\b\w/g,c=>c.toUpperCase())||'Aday Kullanıcı';
-      const newCandId=newId();
-      await client.query('INSERT INTO candidates (id,email,full_name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',[newCandId,email,rawName]);
-      candidate=(await client.query<{id:string}>('SELECT id FROM candidates WHERE lower(email)=$1',[email])).rows[0];
-      if(candidate&&mailMode==='test'){
-        const activePos=(await client.query<{id:string;organization_id:string;current_version:number;created_by_user_id:string}>("SELECT id,organization_id,current_version,created_by_user_id FROM positions WHERE status='active' ORDER BY created_at ASC LIMIT 1")).rows[0];
-        if(activePos){
-          const appId=newId();
-          const appIns=await client.query("INSERT INTO applications (id,organization_id,position_id,position_version,candidate_id,candidate_name,status) VALUES ($1,$2,$3,$4,$5,$6,'invited') ON CONFLICT (position_id,candidate_id) DO NOTHING RETURNING id",[appId,activePos.organization_id,activePos.id,activePos.current_version,candidate.id,rawName]);
-          if(appIns.rows[0]){
-            const invId=newId();
-            await client.query("INSERT INTO invitations (id,organization_id,application_id,position_id,position_version,token_hash,estimated_minutes,expires_at,created_by_user_id,status,delivery_status) VALUES ($1,$2,$3,$4,$5,$6,35,now()+interval '7 days',$7,'prepared','accepted')",[invId,activePos.organization_id,appId,activePos.id,activePos.current_version,invitationHash(invId),activePos.created_by_user_id]);
-          }
-        }
-      }
-    }
+    // AUTH-07 / #14: Bilinmeyen e-posta için aday kaydı, başvuru veya davet oluşturulmaz; yanıt genel kalır.
+    // Adaylar yalnız şirketin eklediği başvurularla oluşur (demo verisi: npm run seed:demo).
+    const candidate=(await client.query<{id:string}>('SELECT id FROM candidates WHERE lower(email)=$1',[email])).rows[0];
     if(!candidate)return {limited:false,codeId:null};
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[candidate.id]);
     const previous=(await client.query<{code_hash:string}>('SELECT code_hash FROM login_codes WHERE candidate_id=$1 ORDER BY created_at DESC LIMIT 1',[candidate.id])).rows[0];
