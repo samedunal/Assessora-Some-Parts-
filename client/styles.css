@@ -255,3 +255,95 @@
 .req-remove:disabled{opacity:.35;cursor:not-allowed}
 .req-evidence{margin:-4px 0 10px;font-size:12px;color:#475569;font-style:italic}
 .req-row{grid-template-columns:1fr 110px 110px 34px;align-items:center}@media(max-width:760px){.req-row{grid-template-columns:1fr 80px 84px 34px}}
+
+/* SQL görevi çalıştırma paneli (#2, #37) */
+.sql-runner { display: grid; gap: 10px; }
+.sql-runner .code-area { width: 100%; min-height: 150px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.sql-runner-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.sql-runner-bar .muted { font-size: 12px; }
+.sql-runner-note { font-size: 12px; margin: 0; }
+.sql-result .muted { font-size: 12px; margin: 0 0 6px; }
+.table-scroll { overflow-x: auto; max-height: 280px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.sql-table { width: 100%; border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.sql-table th { position: sticky; top: 0; background: #f1f5f9; text-align: left; padding: 6px 10px; font-weight: 600; color: #334155; border-bottom: 1px solid #e2e8f0; }
+.sql-table td { padding: 5px 10px; border-bottom: 1px solid #f1f5f9; color: #0f172a; white-space: nowrap; }
+.sql-check { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid; font-size: 13px; }
+.sql-check.pass { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+.sql-check.fail { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.sql-check ul { margin: 6px 0 0; padding-left: 0; list-style: none; display: grid; gap: 3px; }
+.sql-check li { color: #1e293b; }
+.sql-console.error-console { padding: 10px 12px; border-radius: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px; }
+.submission-output { margin-top: 10px; font-size: 13px; }
+.submission-output summary { cursor: pointer; color: #334155; font-weight: 600; }
+.submission-output pre { background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+
+/* Güven ve uyum: KVKK, geri bildirim, kör değerlendirme, adil değerlendirme (#42, #43, #72) */
+.small{font-size:13px}
+.text-danger{color:#b42318;font-weight:600}
+.stack{display:grid;gap:8px}
+.stack label{display:grid;gap:4px;font-size:13px;font-weight:600;color:#334155}
+.stack select,.stack textarea,.stack input,.inline-fields select,.feedback-admin textarea{width:100%;border:1px solid #cbd3de;border-radius:7px;padding:8px 10px;background:#fff;color:#17233a}
+.link-button{background:none;border:0;padding:0;color:#1d4ed8;font-size:13px;text-decoration:underline;cursor:pointer}
+.blind-badge{background:#1e293b;color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;letter-spacing:.02em;text-transform:none}
+.legal-page{max-width:860px;margin:0 auto;padding:40px 24px 72px}
+.legal-page h2{font-size:17px;margin:26px 0 8px}
+.legal-page li{line-height:1.6;margin-bottom:4px}
+.consent-card{max-width:720px;margin:0 auto}
+.consent-points{padding-left:0;list-style:none;display:grid;gap:8px;margin:16px 0}
+.consent-points li{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;line-height:1.5}
+.consent-check{display:flex;gap:10px;align-items:flex-start;justify-content:flex-start;margin:10px 0;line-height:1.5;cursor:pointer;text-align:left}
+.consent-check input{margin-top:5px;flex-shrink:0}
+.privacy-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.privacy-grid h3,.voluntary summary{font-size:15px;margin:0 0 8px}
+.request-list{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:6px;font-size:13px}
+.voluntary{margin-top:20px;border-top:1px solid #e7ebf0;padding-top:14px}
+.voluntary summary{cursor:pointer;font-weight:600}
+.inline-fields{display:flex;gap:14px;flex-wrap:wrap}
+.inline-fields label{display:grid;gap:4px;font-size:13px;font-weight:600;min-width:200px}
+.feedback-summary{background:#f8fafc;border-left:3px solid #2563eb;padding:10px 14px;border-radius:6px;margin:6px 0 14px}
+.feedback-list{display:grid;gap:12px}
+.feedback-item{border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px}
+.feedback-item p{margin:6px 0 0;font-size:14px;line-height:1.5}
+.feedback-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.band{border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;border:1px solid}
+.band-strong{background:#ecfdf3;color:#05603a;border-color:#a6f4c5}
+.band-solid{background:#eff8ff;color:#175cd3;border-color:#b2ddff}
+.band-developing{background:#fffaeb;color:#93370d;border-color:#fedf89}
+.band-insufficient{background:#f2f4f7;color:#344054;border-color:#d0d5dd}
+.fb-label{font-weight:600;color:#334155}
+.fb-tips{margin:8px 0 0;padding-left:0;list-style:none;font-size:13px;color:#475569;display:grid;gap:3px}
+.feedback-note{margin-top:14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:10px 12px;font-size:14px}
+.fb-footer{margin-top:14px}
+.feedback-admin textarea{margin-top:4px}
+.feedback-admin .actions{margin-top:10px}
+.feedback-preview{margin:8px 0;padding:10px;border:1px dashed #cbd5e1;border-radius:8px;background:#fcfcfd}
+.fairness-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.fairness-head h2{margin-bottom:6px}
+.segmented{display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;flex-shrink:0}
+.segmented button{background:#fff;border:0;padding:7px 12px;font-size:13px;color:#334155}
+.segmented button.active{background:#172d52;color:#fff}
+.fairness-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.fairness-stage h3{font-size:14px;margin:0 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+table.compact th,table.compact td{padding:8px 8px;font-size:13px}
+.row-warn td{background:#fffaeb}
+.ratio{display:inline-flex;align-items:center;gap:6px;min-width:90px;position:relative}
+.ratio-bar{display:inline-block;height:6px;border-radius:3px;background:#2563eb;max-width:50px;flex:0 0 auto}
+@media(max-width:760px){.privacy-grid,.fairness-grid{grid-template-columns:1fr}.fairness-head{display:block}}
+.badge.active{background:#ecfdf3;color:#05603a}
+.badge.warning{background:#fffaeb;color:#93370d}
+.badge.rejected{background:#fef3f2;color:#b42318}
+.sql-table th{text-transform:none;letter-spacing:0;font-size:12px}
+.fairness-card{margin-bottom:24px}
+.feedback-card{margin-bottom:20px}
+/* Toplu CV yükleme (#69) */
+.dropzone{display:grid;place-items:center;gap:6px;padding:34px 20px;border:2px dashed #b6c2d4;border-radius:12px;background:#f8fafc;cursor:pointer;text-align:center}
+.dropzone.drag,.dropzone:hover{border-color:#2563eb;background:#eff6ff}
+.dropzone:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.file-list{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:6px}
+.file-list li{display:flex;justify-content:space-between;align-items:center;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;font-size:14px}
+.fit-cell{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+.fit-bar{display:inline-block;width:70px;height:6px;border-radius:3px;background:#e2e8f0;overflow:hidden}
+.fit-bar span{display:block;height:100%;background:#2563eb;border-radius:3px}
+.how-evaluated{margin-top:14px;border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;background:#fcfcfd}
+.how-evaluated summary{cursor:pointer;font-weight:600;color:#1e293b}
+.how-evaluated ul{margin:8px 0 0;padding-left:18px;font-size:14px;line-height:1.6;color:#334155}

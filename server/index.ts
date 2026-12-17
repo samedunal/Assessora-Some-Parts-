@@ -7,6 +7,9 @@ import { newId, hashPassword, hashToken, verifyPassword, createSession, findSess
 import { parsePosition, ValidationError, HttpError, uuidPattern } from './validation.ts';
 import { POSITION_TEMPLATES, suggestRequirements } from './competency-catalog.ts';
 import { registerStage2 } from './stage2.ts';
+import { registerTrust } from './trust.ts';
+import { registerBulkCv } from './bulk-cv.ts';
+import { blindAppliesTo, maskCandidateData, type BlindPolicy } from './blind-review.ts';
 import { registerStage3 } from './stage3.ts';
 import { invitationHash } from './invitation.ts';
 import {codeForId,codeHash,generalCodeMessage,limitHash,mailMode,processEmailJobs,startEmailWorker,passwordResetTokenForId,publicInvitationBase} from './email.ts';
@@ -39,6 +42,25 @@ app.use((req,res,next)=>{
   if(!csrfValid(req.header('x-csrf-token'),req.session.csrf_token)) return res.status(403).json({error:'Geçersiz istek. Sayfayı yenileyin.'});
   next();
 });
+async function blindPolicyFor(req:Request):Promise<{active:boolean;policy:BlindPolicy}>{
+  if(req.session.actor_type!=='company'||!req.session.organization_id||!req.session.actor_id) return {active:false,policy:'off'};
+  const {rows}=await pool.query<{role:string;blind_review:BlindPolicy|null}>(`SELECT m.role,s.blind_review FROM memberships m
+    LEFT JOIN organization_settings s ON s.organization_id=m.organization_id WHERE m.user_id=$1 AND m.organization_id=$2 AND m.active=true`,[req.session.actor_id,req.session.organization_id]);
+  const policy=rows[0]?.blind_review||'off';
+  return {active:Boolean(rows[0])&&blindAppliesTo(policy,rows[0].role),policy};
+}
+// Kör değerlendirme (#42): politika bu kullanıcıya uygulanıyorsa aday kimliği sunucuda maskelenir.
+app.use('/api/company',async(req,res,next)=>{
+  try{
+    if(/^\/(team|settings|audit-logs|feedbacks|position-templates|data-requests)(\/|$)/.test(req.path)) return next();
+    const {active}=await blindPolicyFor(req);
+    if(!active) return next();
+    if(req.method==='GET'&&/^\/applications\/[^/]+\/cv$/.test(req.path)) return res.status(403).json({error:'Kör değerlendirme açıkken CV belgesi açılamaz; analiz ve alıntılar maskelenmiş olarak gösterilir.'});
+    const json=res.json.bind(res);
+    res.json=(body:unknown)=>json(maskCandidateData(body,req.session.organization_id!));
+    next();
+  }catch(error){next(error);}
+});
 const asyncRoute=(handler:(req:Request,res:Response)=>Promise<unknown>)=>(req:Request,res:Response,next:NextFunction)=>{Promise.resolve(handler(req,res)).catch(next);};
 async function rotate(req:Request,res:Response,type:'company'|'candidate',id:string,orgId:string|null=null){
   await pool.query('DELETE FROM sessions WHERE id_hash=$1',[req.session.id_hash]);
@@ -68,7 +90,8 @@ app.get('/api/session',asyncRoute(async(req,res)=>{
     const {rows}=await pool.query('SELECT 1 FROM candidates WHERE id=$1',[req.session.actor_id]);
     if(!rows.length) actor=null;
   }
-  res.json({actor,csrf:req.session.csrf_token,mailMode});
+  const blind=actor==='company'?await blindPolicyFor(req):{active:false};
+  res.json({actor,csrf:req.session.csrf_token,mailMode,blindReview:blind.active});
 }));
 app.post('/api/company/login',asyncRoute(async(req,res)=>{
   const email=String(req.body?.email||'').trim().toLowerCase(),password=String(req.body?.password||'');
@@ -378,6 +401,8 @@ app.get('/api/candidate/applications',candidate,asyncRoute(async(req,res)=>{
 }));
 registerStage2(app,requireCompany,candidate);
 registerStage3(app,requireCompany,candidate);
+registerTrust(app,requireCompany,candidate);
+registerBulkCv(app,requireCompany);
 app.use('/api',(_req,res)=>res.status(404).json({error:'Sayfa bulunamadı.'}));
 if(process.env.NODE_ENV==='production'){
   app.use(express.static(resolve('dist')));

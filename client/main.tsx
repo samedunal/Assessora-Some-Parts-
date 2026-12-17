@@ -4,9 +4,13 @@ import { flushSync } from 'react-dom';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import './styles.css';
 import { BarList, Histogram, CompetencyDotPlot } from './charts.tsx';
+import { SqlRunnerPanel, type SqlOutcome } from './sql-runner-panel.tsx';
+import { request, uploadPdf } from './api.ts';
+import { BulkCvUpload } from './bulk-cv.tsx';
+import { ConsentGate, PrivacyNotice, CandidatePrivacyCenter, CandidateFeedbackCard, CompanyFeedbackPanel, DataRequestsAdmin, FairnessCard } from './trust.tsx';
 
 type Actor = 'company' | 'candidate' | null;
-type Session = { actor: Actor; csrf: string; mailMode: 'disabled' | 'test' | 'smtp' };
+type Session = { actor: Actor; csrf: string; mailMode: 'disabled' | 'test' | 'smtp'; blindReview?: boolean };
 type Position = { id: string; title: string; status: string; created_at: string; applicant_count?: number; description?: string; requirements?: Requirement[]; current_version?: number; role?: string };
 type Requirement = { id?: string; label: string; required: boolean; weight: number; sort_order?: number };
 type Application = { id: string; title: string; organization_name: string; status: string; created_at: string };
@@ -14,31 +18,6 @@ type CompanyApplication = { id: string; candidate_name: string; email: string; p
 type CompanyApplicationDetail = { id: string; candidate_name: string; email: string; status: string; created_at: string; position_version: number; position_id: string; position_title: string; position_status: string; cv_id: string | null; cv_name: string | null; cv_size: number | null; cv_review_status: string | null; invitation_id: string | null; invitation_status: string | null; delivery_status: string | null; estimated_minutes: number | null; expires_at: string | null; test_link: string | null; mail_mode: string; role: string };
 type CandidateInvitation = { id: string; organization_name: string; position_title: string; application_id: string; estimated_minutes: number; expires_at: string; path: string };
 type Dashboard = { organization: string; role: string; positionCount: number; applicationCount: number; recent: Position[] };
-
-async function request<T>(path: string, csrf?: string, body?: unknown, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<T> {
-  const actualMethod = method === 'DELETE' ? 'DELETE' : body === undefined ? 'GET' : method;
-  const response = await fetch(path, {
-    method: actualMethod,
-    credentials: 'same-origin',
-    headers: {
-      ...(actualMethod === 'GET' ? {} : { 'X-CSRF-Token': csrf || '' }),
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
-    },
-    body: body === undefined ? undefined : JSON.stringify(body)
-  });
-  const data = await response.json().catch(() => ({ error: 'Sunucu yanıtı okunamadı.' }));
-  if (!response.ok) throw new Error(data.error || 'İşlem başarısız.');
-  return data as T;
-}
-
-async function uploadPdf(path: string, csrf: string, file: File): Promise<any> {
-  const data = new FormData();
-  data.set('file', file);
-  const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf }, body: data });
-  const result = await response.json().catch(() => ({ error: 'Sunucu yanıtı okunamadı.' }));
-  if (!response.ok) throw new Error(result.error || 'CV yüklenemedi.');
-  return result;
-}
 
 const date = (value: string) => new Date(value).toLocaleDateString('tr-TR');
 const roleLabel = (value: string) => ({ admin: 'Yönetici', recruiter: 'İşe alım', reviewer: 'Değerlendirici' } as Record<string, string>)[value] || value;
@@ -85,30 +64,32 @@ function App() {
       <Route path="/aday/dogrula" element={<CandidateVerify csrf={session.csrf} refresh={refresh} />} />
       
       {/* Şirket Yolları */}
-      <Route path="/sirket" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyHome /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/pozisyonlar" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><Positions /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/pozisyonlar/yeni" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><NewPosition csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/pozisyonlar/:id/duzenle" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><EditPosition csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/pozisyonlar/:id" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><PositionDetail /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/pozisyonlar/:id/plan" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyInterviewPlanView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/pozisyonlar/:id/karsilastir" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyComparisonView /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/basvurular" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyApplications /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/basvurular/yeni" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><NewApplication csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/basvurular/:id" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyApplicationDetail csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/cv-degerlendirme" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyCvEvaluationView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/basvurular/:id/rapor" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyReportView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/davetler/:id" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyInvitationPreview csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/davet-planlama" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyInvitationPlanningView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/itirazlar" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanyAppealsView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/ayarlar" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanySettingsView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
-      <Route path="/sirket/ekip" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh}><CompanySettingsView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyHome /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><Positions /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar/yeni" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><NewPosition csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar/:id/duzenle" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><EditPosition csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar/:id" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><PositionDetail /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar/:id/toplu-cv" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><BulkCvUpload csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar/:id/plan" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyInterviewPlanView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/pozisyonlar/:id/karsilastir" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyComparisonView /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/basvurular" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyApplications /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/basvurular/yeni" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><NewApplication csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/basvurular/:id" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyApplicationDetail csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/cv-degerlendirme" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyCvEvaluationView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/basvurular/:id/rapor" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyReportView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/davetler/:id" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyInvitationPreview csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/davet-planlama" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyInvitationPlanningView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/itirazlar" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanyAppealsView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/ayarlar" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanySettingsView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
+      <Route path="/sirket/ekip" element={session.actor === 'company' ? <Shell actor="company" csrf={session.csrf} refresh={refresh} blind={session.blindReview}><CompanySettingsView csrf={session.csrf} /></Shell> : <Navigate to="/sirket/giris" />} />
 
       {/* Aday Yolları */}
-      <Route path="/aday" element={session.actor === 'candidate' ? <Shell actor="candidate" csrf={session.csrf} refresh={refresh}><CandidateHome /></Shell> : <Navigate to="/aday/giris" />} />
+      <Route path="/aday" element={session.actor === 'candidate' ? <Shell actor="candidate" csrf={session.csrf} refresh={refresh}><CandidateHome csrf={session.csrf} /></Shell> : <Navigate to="/aday/giris" />} />
       <Route path="/aday/basvurular/:id" element={session.actor === 'candidate' ? <Shell actor="candidate" csrf={session.csrf} refresh={refresh}><CandidateApplicationDetail csrf={session.csrf} /></Shell> : <RequireCandidateReturn />} />
       <Route path="/aday/davet/:token" element={<CandidateInvitationFlow csrf={session.csrf} refresh={refresh} currentActor={session.actor} />} />
       <Route path="/aday/mulakat/:token" element={<CandidateInterviewRoom csrf={session.csrf} />} />
 
+      <Route path="/kvkk" element={<PrivacyNotice />} />
       <Route path="*" element={<div className="center"><div className="card"><h1>Sayfa bulunamadı</h1><Link to="/">Ana sayfa</Link></div></div>} />
     </Routes>
   );
@@ -409,7 +390,7 @@ function CandidateVerify({ csrf }: { csrf: string; refresh: () => Promise<void> 
   );
 }
 
-function Shell({ actor, csrf, refresh, children }: { actor: 'company' | 'candidate'; csrf: string; refresh: () => Promise<void>; children: React.ReactNode }) {
+function Shell({ actor, csrf, refresh, blind, children }: { actor: 'company' | 'candidate'; csrf: string; refresh: () => Promise<void>; blind?: boolean; children: React.ReactNode }) {
   const navigate = useNavigate();
   async function logout() { await request('/api/logout', csrf, {}); await refresh(); navigate(actor === 'company' ? '/sirket/giris' : '/aday/giris'); }
   return (
@@ -432,9 +413,10 @@ function Shell({ actor, csrf, refresh, children }: { actor: 'company' | 'candida
       <div className="main">
         <header className="topbar">
           <span>{actor === 'company' ? 'Şirket İşe Alım Portalı' : 'Aday Değerlendirme Portalı'}</span>
+          {actor === 'company' && blind && <span className="blind-badge" title="Aday adı, e-postası ve CV belgesi sunucuda gizleniyor (Ayarlar → Politika)">Kör değerlendirme açık</span>}
           <strong>Assessora AI Mülakat</strong>
         </header>
-        <main className="content">{children}</main>
+        <main className="content">{actor === 'candidate' ? <ConsentGate csrf={csrf}>{children}</ConsentGate> : children}</main>
       </div>
     </div>
   );
@@ -509,6 +491,7 @@ function CompanyAnalytics() {
         />
       </div>
     </div>
+    <FairnessCard positionId={positionId || undefined} />
     </>
   );
 }
@@ -796,6 +779,7 @@ function PositionDetail() {
           {data.role !== 'reviewer' && <>
             <Link className="button secondary" to={`/sirket/pozisyonlar/${id}/duzenle`}>Düzenle</Link>
             <Link className="button" to={`/sirket/basvurular/yeni?positionId=${id}`}>Aday ekle</Link>
+            {data.status !== 'closed' && <Link className="button secondary" to={`/sirket/pozisyonlar/${id}/toplu-cv`}>📂 Toplu CV yükle</Link>}
           </>}
         </div>
       </div>
@@ -870,7 +854,7 @@ function EditPosition({ csrf }: { csrf: string }) {
   );
 }
 
-function CandidateHome() {
+function CandidateHome({ csrf }: { csrf: string }) {
   const [data, setData] = useState<{ name: string; applications: Application[] } | null>(null), [invitations, setInvitations] = useState<any[]>([]), [error, setError] = useState('');
   useEffect(() => {
     Promise.all([
@@ -928,6 +912,7 @@ function CandidateHome() {
         <h2>Başvurular</h2>
         {data.applications.length ? <table><thead><tr><th>Şirket</th><th>Pozisyon</th><th>Durum</th><th>Oluşturulma</th><th>Detay</th></tr></thead><tbody>{data.applications.map(a => <tr key={a.id}><td>{a.organization_name}</td><td><Link to={`/aday/basvurular/${a.id}`}>{a.title}</Link></td><td><span className="badge">{statusLabel(a.status)}</span></td><td>{date(a.created_at)}</td><td><Link className="button secondary" style={{ padding: '6px 12px', fontSize: '12px' }} to={`/aday/basvurular/${a.id}`}>İncele & İtiraz</Link></td></tr>)}</tbody></table> : <p className="empty">Henüz başvuru bulunmuyor.</p>}
       </div>
+      <CandidatePrivacyCenter csrf={csrf} />
     </>
   );
 }
@@ -2947,6 +2932,8 @@ function CandidateApplicationDetail({ csrf }: { csrf: string }) {
         </div>
       </div>
 
+      {['review', 'human_review', 'completed', 'disputed'].includes(data.status) && <CandidateFeedbackCard applicationId={data.id} />}
+
       <div className="detail-grid">
         <div className="card">
           <h2>Başvuru Bilgileri</h2>
@@ -3372,9 +3359,26 @@ function CompanyReportView({ csrf }: { csrf: string }) {
           {data.submission && (
             <div className="card" style={{ marginTop: '16px' }}>
               <h2>Uygulamalı Görev Teslimi</h2>
-              <div className="editor-pane" style={{ maxHeight: '180px', overflowY: 'auto' }}>
-                <pre>{data.submission.code_content}</pre>
-              </div>
+              {data.task?.instructions && <p className="muted"><strong>Görev:</strong> {data.task.instructions}</p>}
+              {data.submission.task_type === 'sql' ? (
+                <SqlRunnerPanel
+                  initialSql={data.submission.code_content}
+                  editable={false}
+                  title="Sorguyu çalıştır ve beklenen sonuçla karşılaştır"
+                  note={data.task?.schema_note}
+                  onRun={sql => request<SqlOutcome>('/api/company/sql-task/run', csrf, { sql, applicationId: id })}
+                />
+              ) : (
+                <div className="editor-pane" style={{ maxHeight: '180px', overflowY: 'auto' }}>
+                  <pre>{data.submission.code_content}</pre>
+                </div>
+              )}
+              {data.submission.execution_output && (
+                <details className="submission-output">
+                  <summary>Teslim anında kaydedilen çıktı</summary>
+                  <pre>{data.submission.execution_output}</pre>
+                </details>
+              )}
               <p style={{ marginTop: '10px' }}><strong>Adayın Açıklaması:</strong> {data.submission.explanation_text}</p>
             </div>
           )}
@@ -3382,6 +3386,7 @@ function CompanyReportView({ csrf }: { csrf: string }) {
 
         {/* Sağ Kolon: Kanıt Temelli Yetkinlik Puanları */}
         <div>
+          <CompanyFeedbackPanel applicationId={id!} csrf={csrf} />
           {/* REP-06 / B05: CV Ön Değerlendirme Analizi Özeti */}
           {data.cv_analysis && (
             <div className="card" style={{ marginBottom: '16px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
@@ -4545,6 +4550,32 @@ function CompanyInterviewPlanView({ csrf }: { csrf: string }) {
           />
         </div>
 
+        {taskTemplate.task_type === 'sql' && (
+          <div style={{ marginTop: '16px' }}>
+            <label htmlFor="reference-sql" style={{ display: 'block', fontSize: '13px', fontWeight: '600', marginBottom: '6px' }}>
+              Beklenen Çözüm (yalnız şirket görür; teslimde otomatik karşılaştırma için):
+            </label>
+            <textarea
+              id="reference-sql"
+              rows={5}
+              className="code-area"
+              value={taskTemplate.reference_sql || ''}
+              onChange={e => setTaskTemplate({ ...taskTemplate, reference_sql: e.target.value })}
+              style={{ width: '100%', height: '120px' }}
+              spellCheck={false}
+            />
+            <h3 style={{ fontSize: '14px', margin: '14px 0 6px' }}>Görevi dene (aday gözünden)</h3>
+            <p className="muted" style={{ fontSize: '13px', marginTop: 0 }}>Bir çözüm yazıp çalıştırın; sonuç, yukarıdaki beklenen çözümle aynı denetimlerden geçer.</p>
+            <SqlRunnerPanel
+              key={taskTemplate.reference_sql || 'none'}
+              initialSql={taskTemplate.reference_sql || taskTemplate.initial_code || ''}
+              editable
+              title="Çalıştır ve kontrol et"
+              onRun={sql => request<SqlOutcome>('/api/company/sql-task/run', csrf, { sql, referenceSql: taskTemplate.reference_sql || '' })}
+            />
+          </div>
+        )}
+
         <div className="actions" style={{ marginTop: '20px' }}>
           <button type="button" className="button" disabled={busy} onClick={() => handleSave(true)} style={{ background: '#059669', borderColor: '#059669' }}>
             ✓ Değişiklikleri Onayla ve Kaydet
@@ -4559,7 +4590,7 @@ function CompanyInterviewPlanView({ csrf }: { csrf: string }) {
 // ŞİRKET: EKİP VE ŞİRKET AYARLARI (B10, AUTH-05, AUTH-06, NFR-06, NFR-10)
 // =========================================================================
 function CompanySettingsView({ csrf }: { csrf: string }) {
-  const [tab, setTab] = useState<'team' | 'policy' | 'audit' | 'feedback'>('team');
+  const [tab, setTab] = useState<'team' | 'policy' | 'audit' | 'feedback' | 'kvkk'>('team');
   const [team, setTeam] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>({
     recording_retention_days: 90,
@@ -4645,9 +4676,14 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
         inviteMode: settings.invite_mode,
         allowCandidateAudioDownload: settings.allow_candidate_audio_download,
         candidatePrivacyRestricted: settings.candidate_privacy_restricted,
-        feedbackContactEmail: settings.feedback_contact_email
+        feedbackContactEmail: settings.feedback_contact_email,
+        candidateFeedbackMode: settings.candidate_feedback_mode,
+        blindReview: settings.blind_review
       }, 'PUT');
       setMessage('Kayıt saklama politikası ve şirket ayarları başarıyla kaydedildi.');
+      // Kör değerlendirme politikası değiştiyse tüm ekranların maskeli/maskesiz veriyle yeniden yüklenmesi gerekir.
+      const before = await request<any>('/api/session');
+      if (Boolean(before.blindReview) !== Boolean(document.querySelector('.blind-badge'))) { window.location.reload(); return; }
       await loadSettings();
       await loadAudit();
     } catch (err) {
@@ -4703,6 +4739,9 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
         </button>
         <button type="button" className={`tab-btn ${tab === 'feedback' ? 'active' : ''}`} onClick={() => setTab('feedback')}>
           🤖 Model Kalitesi & Geri Bildirim
+        </button>
+        <button type="button" className={`tab-btn ${tab === 'kvkk' ? 'active' : ''}`} onClick={() => setTab('kvkk')}>
+          🛡️ KVKK Talepleri
         </button>
       </div>
 
@@ -4955,17 +4994,39 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
             </div>
 
             <div style={{ marginBottom: '16px', background: '#f8fafc', padding: '12px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.candidate_privacy_restricted)}
-                  onChange={e => setSettings({ ...settings, candidate_privacy_restricted: e.target.checked })}
-                />
-                <span style={{ fontWeight: '600' }}>Aday Gizlilik Kısıtı (KVKK Korumalı Ön Değerlendirme):</span>
+              <label htmlFor="blind-review" style={{ display: 'block', fontWeight: '600', marginBottom: '6px' }}>
+                Kör Değerlendirme (adil değerlendirme, #42):
               </label>
-              <small className="muted" style={{ display: 'block', marginLeft: '24px', marginTop: '4px' }}>
-                Aktif edildiğinde adayların kimlik ve iletişim bilgileri şirket içi ön eleme raporlarında rumuzlu gösterilir.
+              <select
+                id="blind-review"
+                value={settings.blind_review || 'off'}
+                onChange={e => setSettings({ ...settings, blind_review: e.target.value })}
+                style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+              >
+                <option value="off">Kapalı</option>
+                <option value="reviewers">Değerlendirici rolü için açık (önerilen)</option>
+                <option value="all">Tüm ekip için açık</option>
+              </select>
+              <small className="muted" style={{ display: 'block', marginTop: '4px' }}>
+                Açıkken aday adı, e-postası, telefonu ve CV dosya adı <strong>sunucu tarafında</strong> takma adla (ör. “Aday 7F3A”) değiştirilir; CV belgesi açılamaz. Puanlama kimlikten bağımsız yapılır.
               </small>
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <label htmlFor="feedback-mode" style={{ display: 'block', fontWeight: '600', marginBottom: '6px' }}>
+                Adaya Geri Bildirim (#72):
+              </label>
+              <select
+                id="feedback-mode"
+                value={settings.candidate_feedback_mode || 'bands'}
+                onChange={e => setSettings({ ...settings, candidate_feedback_mode: e.target.value })}
+                style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+              >
+                <option value="bands">Seviye olarak göster (Güçlü / Yeterli / Gelişime açık) — önerilen</option>
+                <option value="scores">Seviye ve sayısal puan göster</option>
+                <option value="off">Kapalı</option>
+              </select>
+              <small className="muted" style={{ display: 'block', marginTop: '4px' }}>Geri bildirim, rapor ekranında insan onayıyla yayımlanır; aday onaydan önce hiçbir şey görmez.</small>
             </div>
 
             <div style={{ marginBottom: '20px' }}>
@@ -4984,6 +5045,13 @@ function CompanySettingsView({ csrf }: { csrf: string }) {
 
             <button className="button" disabled={busy}>Ayarları Kaydet</button>
           </form>
+        </div>
+      )}
+
+      {tab === 'kvkk' && (
+        <div className="card">
+          <h2>KVKK İlgili Kişi Talepleri</h2>
+          <DataRequestsAdmin csrf={csrf} />
         </div>
       )}
 
