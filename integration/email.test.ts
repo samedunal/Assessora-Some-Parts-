@@ -21,7 +21,7 @@ function post(base:string,path:string,auth:{cookie:string;csrf:string},body:unkn
 async function until(db:pg.Client,id:string,status:string){for(let i=0;i<50;i++){const row=(await db.query('SELECT status,attempt_count FROM email_jobs WHERE invitation_id=$1 OR login_code_id=$1',[id])).rows[0];if(row?.status===status)return row;await wait(100);}throw new Error(`E-posta işi ${status} durumuna geçmedi.`);}
 
 test('kalıcı e-posta işi: başarısızlık, tekrar deneme ve belirsiz sonuç',async()=>{
-  const baseEnv={...process.env,DATABASE_URL:url.toString(),NODE_ENV:'development',MAIL_MODE:'test',MAIL_TEST_FAIL:'before_accept',APP_PUBLIC_URL:'http://127.0.0.1:5173',SETUP_PASSWORD:randomBytes(18).toString('base64url')};
+  const baseEnv={...process.env,DATABASE_URL:url.toString(),NODE_ENV:'development',MAIL_MODE:'test',MAIL_SHOW_CODE_IN_DEV:'false',MAIL_TEST_FAIL:'before_accept',APP_PUBLIC_URL:'http://127.0.0.1:5173',SETUP_PASSWORD:randomBytes(18).toString('base64url')};
   let server:Awaited<ReturnType<typeof start>>|undefined;
   await admin.connect();
   try{

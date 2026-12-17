@@ -352,7 +352,7 @@ app.post('/api/candidate/code/request',asyncRoute(async(req,res)=>{
   if(mailMode==='disabled') return res.status(503).json({error:'E-posta gönderimi yapılandırılmadı.'});
   const emailHash=limitHash('email',email),ipHash=limitHash('ip',req.ip||'unknown');
   // AUTH: e-posta başına 10 dakikada 3, IP başına saatte 20 istek. Yalnız geliştirmede ve açıkça istenirse gevşetilir.
-  const relaxed=process.env.NODE_ENV==='development'&&mailMode==='test'&&process.env.CODE_RATE_LIMIT_RELAXED==='true';
+  const relaxed=process.env.NODE_ENV==='development'&&(mailMode==='test'||mailMode==='smtp')&&process.env.CODE_RATE_LIMIT_RELAXED==='true';
   const maxEmailCount=relaxed?40:3;
   const maxIpCount=relaxed?150:20;
   const result=await transaction(async client=>{
@@ -376,7 +376,10 @@ app.post('/api/candidate/code/request',asyncRoute(async(req,res)=>{
   });
   if(result.limited)return res.status(429).json({error:'Çok fazla kod istendi. Bir süre sonra yeniden deneyin.'});
   void processEmailJobs().catch(()=>console.error('E-posta işi işlenemedi.'));
-  res.json({message:generalCodeMessage,...(mailMode==='test'&&result.codeId?{developmentCode:codeForId(result.codeId)}:{})});
+  // Yerel demo: SMTP ile gerçek e-posta gönderilirken kod, yalnız development + MAIL_SHOW_CODE_IN_DEV=true iken ekranda da gösterilir
+  // (demo adaylarının @example.com adresleri gerçek değildir). Üretimde kod hiçbir yanıtta yer almaz.
+  const showCode=mailMode==='test'||(mailMode==='smtp'&&process.env.NODE_ENV==='development'&&process.env.MAIL_SHOW_CODE_IN_DEV==='true');
+  res.json({message:generalCodeMessage,...(showCode&&result.codeId?{developmentCode:codeForId(result.codeId)}:{})});
 }));
 app.post('/api/candidate/code/verify',asyncRoute(async(req,res)=>{
   if(mailMode==='disabled') return res.status(503).json({error:'E-posta doğrulaması yapılandırılmadı.'});

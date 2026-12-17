@@ -306,7 +306,7 @@ function CandidateVerify({ csrf }: { csrf: string; refresh: () => Promise<void> 
         <h1>E-postanızı doğrulayın</h1>
         <p>
           {developmentCode
-            ? 'Yerel test ortamı devrede. Aday kodunuz otomatik üretilmiştir.'
+            ? `Yerel geliştirme ortamı: kod ${maskedEmail} adresine gönderildi (gerçek e-posta yapılandırıldıysa) ve kolaylık için aşağıda da gösteriliyor.`
             : `${maskedEmail} adresine tek kullanımlık 6 haneli güvenlik kodu gönderilmiştir.`}
         </p>
       </section>
