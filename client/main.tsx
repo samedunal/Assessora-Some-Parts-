@@ -52,6 +52,16 @@ const statusLabel = (value: string) => ({
   upheld: 'Reddedildi (Puan Korundu)', revised: 'Revize Edildi', additional_interview: 'Ek Görüşme'
 } as Record<string, string>)[value] || value;
 
+// Davet durumu: başvuru mülakat aşamasına geçtiyse davet kullanılmıştır.
+const INTERVIEW_STAGES = ['in_progress', 'submitted', 'review', 'human_review', 'completed', 'disputed'];
+const invitationStateLabel = (row: { invitation_id?: string | null; invitation_status?: string | null; delivery_status?: string | null; expires_at?: string | null; application_status?: string | null }) => {
+  if (row.application_status && INTERVIEW_STAGES.includes(row.application_status)) return row.invitation_id ? 'Kullanıldı' : 'Mülakat başladı';
+  if (!row.invitation_id) return null;
+  if (row.invitation_status === 'cancelled') return 'İptal edildi';
+  if (row.invitation_status === 'expired' || (row.expires_at && new Date(row.expires_at).getTime() <= Date.now())) return 'Süresi doldu';
+  return row.delivery_status === 'accepted' ? 'Gönderildi' : 'Hazırlandı';
+};
+
 const deliveryLabel = (value: string, mode?: string) =>
   value === 'accepted' && mode === 'test'
     ? 'Test taşıyıcısı kabul etti; gerçek e-posta gönderilmedi'
@@ -695,7 +705,25 @@ function Positions() {
 function NewPosition({ csrf }: { csrf: string }) {
   const navigate = useNavigate(), [title, setTitle] = useState(''), [description, setDescription] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [requirements, setRequirements] = useState<Requirement[]>(Array.from({ length: 4 }, () => ({ label: '', weight: 25, required: true })));
+  const [templates, setTemplates] = useState<any[]>([]), [evidence, setEvidence] = useState<Record<number, string>>({}), [suggestNote, setSuggestNote] = useState('');
+  useEffect(() => { request<any>('/api/company/position-templates').then(r => setTemplates(r.templates || [])).catch(() => setTemplates([])); }, []);
   function change(i: number, part: Partial<Requirement>) { setRequirements(old => old.map((row, n) => n === i ? { ...row, ...part } : row)); }
+  const weightTotal = requirements.filter(r => r.label.trim()).reduce((t, r) => t + (Number(r.weight) || 0), 0);
+  function applyTemplate(key: string) {
+    const t = templates.find(x => x.key === key); if (!t) return;
+    setTitle(t.title); setDescription(t.description); setRequirements(t.requirements.map((r: Requirement) => ({ ...r }))); setEvidence({});
+    setSuggestNote(`"${t.title}" şablonu yüklendi. Başlık, iş tanımı, yetkinlikler ve ağırlıklar düzenlenebilir.`);
+  }
+  async function suggest() {
+    setError(''); setSuggestNote('');
+    try {
+      const r = await request<any>('/api/company/positions/suggest-requirements', csrf, { title, description });
+      if (!r.suggestions?.length) { setSuggestNote('İş tanımında katalogdaki yetkinliklerle eşleşen bir ifade bulunamadı. Yetkinlikleri elle girebilirsiniz.'); return; }
+      setRequirements(r.suggestions.map((x: any) => ({ label: x.label, weight: x.weight, required: x.required })));
+      setEvidence(Object.fromEntries(r.suggestions.map((x: any, i: number) => [i, x.evidence])));
+      setSuggestNote(`İş tanımından ${r.suggestions.length} yetkinlik önerildi. Öneriler taslaktır; kaydetmeden önce gözden geçirin.`);
+    } catch (e) { setError((e as Error).message); }
+  }
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
@@ -710,19 +738,39 @@ function NewPosition({ csrf }: { csrf: string }) {
       <div className="card form-card">
         {error && <LoadError error={error} />}
         <form onSubmit={submit}>
+          {templates.length > 0 && (
+            <div className="template-picker">
+              <label htmlFor="template">Şablondan başla (isteğe bağlı)</label>
+              <select id="template" defaultValue="" onChange={e => applyTemplate(e.target.value)}>
+                <option value="">Boş form</option>
+                {templates.map(t => <option key={t.key} value={t.key}>{t.title}</option>)}
+              </select>
+            </div>
+          )}
           <label htmlFor="title">Pozisyon başlığı</label>
           <input id="title" value={title} onChange={e => setTitle(e.target.value)} minLength={3} maxLength={160} required />
           <label htmlFor="description">İş tanımı</label>
           <textarea id="description" value={description} onChange={e => setDescription(e.target.value)} minLength={10} maxLength={10000} required />
-          <h2>Yetkinlikler ve ağırlıklar</h2>
-          <p className="muted">Ağırlıklar toplamı tam olarak %100 olmalıdır.</p>
+          <div className="req-heading">
+            <div>
+              <h2>Yetkinlikler ve ağırlıklar</h2>
+              <p className="muted">Ağırlıklar toplamı tam olarak %100 olmalıdır. Şu an: <strong style={{ color: weightTotal === 100 ? '#047857' : '#b91c1c' }}>%{weightTotal}</strong></p>
+            </div>
+            <button type="button" className="button secondary" onClick={suggest} disabled={(title + description).trim().length < 10} title="İş tanımındaki ifadelerden yetkinlik ve ağırlık önerir">✨ İş tanımından yetkinlik öner</button>
+          </div>
+          {suggestNote && <p className="notice" role="status">{suggestNote}</p>}
           {requirements.map((r, i) => (
-            <div className="req-row" key={i}>
-              <input aria-label={`${i + 1}. yetkinlik`} placeholder="Yetkinlik (örn: Python, SQL)" value={r.label} onChange={e => change(i, { label: e.target.value })} />
-              <input aria-label={`${i + 1}. ağırlık`} placeholder="%" type="number" min="0" max="100" value={r.weight} onChange={e => change(i, { weight: Number(e.target.value) })} />
-              <label className="check"><input type="checkbox" checked={r.required} onChange={e => change(i, { required: e.target.checked })} /> Zorunlu</label>
+            <div key={i}>
+              <div className="req-row">
+                <input aria-label={`${i + 1}. yetkinlik`} placeholder="Yetkinlik (örn: Python, SQL)" value={r.label} onChange={e => change(i, { label: e.target.value })} />
+                <input aria-label={`${i + 1}. ağırlık`} placeholder="%" type="number" min="0" max="100" value={r.weight} onChange={e => change(i, { weight: Number(e.target.value) })} />
+                <label className="check"><input type="checkbox" checked={r.required} onChange={e => change(i, { required: e.target.checked })} /> Zorunlu</label>
+                <button type="button" className="req-remove" aria-label={`${i + 1}. yetkinliği kaldır`} onClick={() => { setRequirements(old => old.filter((_, n) => n !== i)); setEvidence({}); }} disabled={requirements.length <= 1}>×</button>
+              </div>
+              {evidence[i] && <p className="req-evidence">İlandaki dayanak: “{evidence[i]}”</p>}
             </div>
           ))}
+          <button type="button" className="button secondary" style={{ marginTop: '6px', padding: '6px 12px', fontSize: '13px' }} onClick={() => setRequirements(old => [...old, { label: '', weight: 0, required: false }])} disabled={requirements.length >= 20}>+ Yetkinlik ekle</button>
           <div className="actions">
             <button className="button" disabled={busy}>Taslak oluştur</button>
             <Link className="button secondary" to="/sirket/pozisyonlar">Vazgeç</Link>
@@ -1007,7 +1055,7 @@ function CompanyApplicationDetail({ csrf }: { csrf: string }) {
   }
 
   if (error && !data) return <LoadError error={error} />; if (!data) return <p>Yükleniyor…</p>;
-  const canEdit = data.role !== 'reviewer'; const open = data.invitation_status === 'prepared';
+  const canEdit = data.role !== 'reviewer'; const inInterview = INTERVIEW_STAGES.includes(data.status); const open = data.invitation_status === 'prepared' || inInterview;
   return (
     <>
       <p className="muted"><Link to="/sirket/basvurular">Başvurular</Link> / Detay</p>
@@ -1023,7 +1071,7 @@ function CompanyApplicationDetail({ csrf }: { csrf: string }) {
           <h2>CV Bilgisi</h2>
           {data.cv_id ? <>
             <p><strong>{data.cv_name}</strong> · {Math.ceil((data.cv_size || 0) / 1024)} KB</p>
-            <p className="muted">CV yüklendi. Görüşme motoru bu CV'deki tecrübeleri dinamik takip sorularında kullanır.</p>
+            <p className="muted">CV yüklendi. Analiz sonucu ön eleme ve değerlendirici incelemesi için kullanılır; mülakat puanından ayrı tutulur (CV-05).</p>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px' }}>
               <a className="button secondary" href={`/api/company/applications/${id}/cv`} target="_blank" rel="noreferrer">PDF Belgesini Aç</a>
               <button type="button" className="button" disabled={busy || analyzing} onClick={handleAnalyzeCv} style={{ background: '#0284c7', borderColor: '#0284c7' }}>
@@ -1053,7 +1101,11 @@ function CompanyApplicationDetail({ csrf }: { csrf: string }) {
         </div>
         <div className="card">
           <h2>Davet Durumu</h2>
-          {data.invitation_id ? <>
+          {inInterview ? <>
+            <p><span className="badge">{invitationStateLabel({ ...data, application_status: data.status })}</span></p>
+            <p className="muted">Aday davetle mülakata katıldı. Başvuru durumu: <strong>{statusLabel(data.status)}</strong>.</p>
+            <Link className="button secondary" to={`/sirket/basvurular/${data.id}/rapor`}>Mülakat raporu</Link>
+          </> : data.invitation_id ? <>
             <p><span className="badge">{data.invitation_status === 'prepared' ? 'Hazırlandı' : data.invitation_status === 'cancelled' ? 'İptal edildi' : 'Süresi doldu'}</span></p>
             <p className="muted">{deliveryLabel(data.delivery_status || 'not_sent', data.mail_mode)}</p>
             <Link className="button secondary" to={`/sirket/davetler/${data.invitation_id}`}>Davet önizlemesi</Link>
@@ -1132,6 +1184,7 @@ function CompanyApplicationDetail({ csrf }: { csrf: string }) {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                 <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                   <h4 style={{ margin: '0 0 10px' }}>📁 Tespit Edilen Projeler (AC-04)</h4>
+                  {!cvAnalysis.extracted_projects?.length && <p className="muted" style={{ margin: 0, fontSize: '13px' }}>CV'de ayrı bir proje satırı tespit edilmedi.</p>}
                   {cvAnalysis.extracted_projects?.map((p: any, idx: number) => (
                     <div key={idx} style={{ marginBottom: '10px', paddingBottom: '8px', borderBottom: idx < cvAnalysis.extracted_projects.length - 1 ? '1px dashed #cbd5e1' : 'none' }}>
                       <strong>{p.title}</strong> · <span className="muted">{p.role_or_tech}</span>
@@ -1387,9 +1440,9 @@ function CompanyInvitationPlanningView({ csrf }: { csrf: string }) {
                           <span className="badge">{statusLabel(c.application_status)}</span>
                         </td>
                         <td>
-                          {c.invitation_status ? (
+                          {invitationStateLabel(c) ? (
                             <span className="badge" style={{ background: '#dbeafe', color: '#1e40af' }}>
-                              {c.invitation_status === 'sent' ? 'Gönderildi' : 'Hazırlandı'}
+                              {invitationStateLabel(c)}
                             </span>
                           ) : (
                             <span className="muted" style={{ fontSize: '12px' }}>Henüz Davet Yok</span>
@@ -3871,10 +3924,31 @@ function CompanyAppealsView({ csrf }: { csrf: string }) {
   const selectedAppeal = data?.appeals?.find(a => a.id === selectedAppealId) || null;
   const reqAssessments = (selectedAppeal?.assessments || []).filter((a: any) => !a.is_overall);
 
+  // İtiraz metninde adı geçen yetkinlik (APP-03): kanıt dökümü ve revizyon hedefi buna göre seçilir.
+  const relatedAssessment = (() => {
+    const reason = String(selectedAppeal?.reason || '').toLocaleLowerCase('tr-TR');
+    let best: any = null, bestHits = 0;
+    for (const asm of reqAssessments) {
+      const words = String(asm.criteria_label || '').toLocaleLowerCase('tr-TR').split(/[^\p{L}\p{N}]+/u).filter((w: string) => w.length > 2 && !['ve', 'ile'].includes(w));
+      const hits = words.filter((w: string) => reason.includes(w)).length;
+      if (hits > bestHits) { best = asm; bestHits = hits; }
+    }
+    return best;
+  })();
+  const relatedTurns = (() => {
+    const turns = selectedAppeal?.turns || [];
+    if (!relatedAssessment?.requirement_id) return turns;
+    const ids = new Set(turns.filter((t: any) => t.requirement_id === relatedAssessment.requirement_id).map((t: any) => t.turn_number));
+    // AI sorusu ve hemen ardından gelen aday cevabı birlikte gösterilir.
+    const picked = turns.filter((t: any) => ids.has(t.turn_number) || ids.has(t.turn_number - 1));
+    return picked.length ? picked : turns;
+  })();
+
   useEffect(() => {
-    if (reqAssessments.length > 0 && !targetAssessmentId) {
-      setTargetAssessmentId(reqAssessments[0].id);
-      setRevisedScoreInput(String(Math.min(100, (reqAssessments[0].score || 60) + 15)));
+    const target = relatedAssessment || reqAssessments[0];
+    if (target) {
+      setTargetAssessmentId(target.id);
+      setRevisedScoreInput(String(Math.min(100, (target.score ?? 60) + 10)));
     }
   }, [selectedAppealId, reqAssessments.length]);
 
@@ -4034,16 +4108,21 @@ function CompanyAppealsView({ csrf }: { csrf: string }) {
 
                 <div style={{ marginBottom: '16px' }}>
                   <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#475569', textTransform: 'uppercase' }}>
-                    Kanıt (Video Zaman Damgası & Konuşma Dökümü — APP-03)
+                    Kanıt (Konuşma Dökümü — APP-03)
                   </label>
                   <div style={{ padding: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', marginTop: '6px', fontSize: '13px' }}>
-                    <p style={{ margin: '0 0 8px' }}>
-                      ⏱ <strong>İlgili Zaman Damgası:</strong> <span className="badge">{selectedAppeal.timestamp_reference || '00:00 (Tüm Mülakat)'}</span>
+                    <p style={{ margin: '0 0 6px' }}>
+                      🎯 <strong>İtirazın ilgili olduğu yetkinlik:</strong>{' '}
+                      {relatedAssessment ? <span className="badge">{relatedAssessment.criteria_label} · AI puanı {relatedAssessment.score ?? '—'}</span> : <span className="muted">Metinden belirlenemedi — tüm döküm gösteriliyor</span>}
                     </p>
-                    {selectedAppeal.turns?.length > 0 ? (
-                      <div style={{ maxHeight: '160px', overflowY: 'auto', display: 'grid', gap: '6px', borderTop: '1px solid #e2e8f0', paddingTop: '8px' }}>
-                        {selectedAppeal.turns.slice(0, 4).map((t: any) => (
+                    {selectedAppeal.timestamp_reference && (
+                      <p style={{ margin: '0 0 8px' }}>⏱ <strong>Adayın belirttiği zaman:</strong> <span className="badge">{selectedAppeal.timestamp_reference}</span></p>
+                    )}
+                    {relatedTurns.length > 0 ? (
+                      <div style={{ maxHeight: '220px', overflowY: 'auto', display: 'grid', gap: '6px', borderTop: '1px solid #e2e8f0', paddingTop: '8px' }}>
+                        {relatedTurns.map((t: any) => (
                           <div key={t.id} style={{ fontSize: '12px', padding: '6px 8px', background: '#fff', borderRadius: '4px', border: '1px solid #e2e8f0' }}>
+                            <span className="muted" style={{ fontSize: '11px' }}>Tur {t.turn_number} · </span>
                             <strong>{t.speaker === 'ai' ? '🤖 AI:' : `👤 ${selectedAppeal.candidate_name}:`}</strong> {t.transcript_text}
                           </div>
                         ))}

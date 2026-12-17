@@ -743,14 +743,7 @@ Yalnızca aşağıdaki JSON şemasına uygun, geçerli bir JSON nesnesi döndür
     }
   }
 
-  if (extractedProjects.length === 0) {
-    extractedProjects.push({
-      title: `${positionTitle} Kapsamında Proje Çalışması`,
-      role_or_tech: requirements.map(r => r.label).slice(0, 3).join(', '),
-      description: 'CV içeriğindeki teknik sorumluluklar ve geliştirme deneyimleri.',
-      source_citation: 'CV Genel Deneyim Özeti'
-    });
-  }
+  // CV'de proje satırı yoksa proje uydurulmaz; arayüz "proje tespit edilmedi" gösterir.
 
   // Beceriler
   // Beceriler: yalnız CV'de tam veya kısmi kanıtı bulunan gereksinimler
