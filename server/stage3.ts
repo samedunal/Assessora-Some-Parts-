@@ -6,6 +6,8 @@ import { codeForId, codeHash, mailMode, processEmailJobs, passwordResetTokenForI
 import { idFromInvitationToken, invitationHash, invitationToken } from './invitation.ts';
 import { HttpError, ValidationError, uuidPattern } from './validation.ts';
 import { extractTextFromPdf, analyzeCvContent } from './cv-analysis.ts';
+import { planQuestionsFor, taskTemplateFor } from './competency-catalog.ts';
+import { computeOverall, invitationAccessError, isUnclearAnswer, revisionConflict, scoreRequirementAnswers, validateTaskSubmission } from './scoring.ts';
 import type { Membership } from './types.ts';
 
 const param = (val: string | string[] | undefined): string => (typeof val === 'string' ? val : Array.isArray(val) ? val[0] || '' : '');
@@ -76,9 +78,8 @@ export function registerStage3(
     if (!rows[0]) throw new HttpError(404, 'Davet kaydı bulunamadı.');
     const info = rows[0];
 
-    if (info.invitation_status !== 'prepared' || new Date(info.expires_at).getTime() <= Date.now()) {
-      throw new HttpError(410, 'Bu davetin süresi dolmuş veya iptal edilmiştir.');
-    }
+    const accessError = invitationAccessError(info);
+    if (accessError) throw new HttpError(accessError.status, accessError.message);
 
     // Yetkinlik listesi
     const reqs = await pool.query(`
@@ -263,28 +264,17 @@ export function registerStage3(
         `, [inv.position_id, inv.position_version])).rows[0];
 
         if (!plan) {
+          // Yetkinliğe özel soru bankası ve pozisyona uygun görev (server/competency-catalog.ts, #5)
+          const catalogQuestions = planQuestionsFor(reqs);
           const generatedQuestions = reqs.map((r, idx) => ({
               id: newId(),
               requirement_id: r.id,
               requirement_label: r.label,
               order: idx + 1,
-              question_text: `${r.label} yetkinliğinizi iş veya proje deneyiminizde nasıl kullandığınızı anlatır mısınız? Karşılaştığınız önemli bir zorluğu ve çözüm yaklaşımınızı örnekle açıklar mısınız?`,
-              followup_template: `${r.label} alanında uyguladığınız kararların sistem performansına ve mimariye etkileri neler oldu?`,
+              question_text: catalogQuestions[idx].question_text,
+              followup_template: catalogQuestions[idx].followup_template,
           }));
-
-          const taskTemplate = {
-            title: `${inv.position_title} Uygulamalı Değerlendirme Görevi`,
-            task_type: inv.position_title.toLowerCase().includes('veri') || inv.position_title.toLowerCase().includes('sql') ? 'sql' : 'coding',
-            instructions: 'Aşağıdaki iş senaryosunu inceleyin ve gerekli sorguyu/kodu yazarak çözüm yaklaşımınızı detaylı açıklayın.',
-            initial_code: inv.position_title.toLowerCase().includes('veri')
-              ? `-- Müşteri bazında son 6 aylık ortalama sipariş değerini ve toplam harcamayı getiren sorgu\nSELECT \n  c.id, \n  c.name,\n  COUNT(o.id) as total_orders,\n  AVG(o.amount) as avg_amount\nFROM customers c\nJOIN orders o ON o.customer_id = c.id\nGROUP BY c.id, c.name\nHAVING COUNT(o.id) > 2\nORDER BY avg_amount DESC;`
-              : `// Verilen veri kümesinde performans optimizasyonu sağlayan algoritmayı tamamlayın\nfunction optimizeWorkflow(tasks) {\n  // Çözüm kodunuzu buraya yazın\n  return tasks.filter(t => t.active).sort((a, b) => b.priority - a.priority);\n}`,
-            sample_data: [
-              { id: 1, customer: 'Ahmet Yılmaz', total_orders: 5, avg_amount: 1450.50 },
-              { id: 2, customer: 'Zeynep Kaya', total_orders: 8, avg_amount: 2300.00 },
-              { id: 3, customer: 'Burak Demir', total_orders: 3, avg_amount: 890.20 }
-            ]
-          };
+          const taskTemplate = taskTemplateFor(inv.position_title, reqs.map(r => ({ label: r.label, weight: Number(r.weight) || 0 })));
 
           await client.query(`
             INSERT INTO interview_plans (id, organization_id, position_id, position_version, questions, task_template)
@@ -467,8 +457,7 @@ export function registerStage3(
       let recoveryWarning: string | null = null;
 
       // INT-06: Sessizlik, anlaşılmayan ses veya çok kısa/belirsiz transkript için toparlanma davranışı
-      const wordCount = text.split(/\s+/).filter(Boolean).length;
-      const isUnclearOrTooShort = text.length < 15 || wordCount < 3 || /^(ses|deneme|alo|duyuyor|anlamadım|bilmiyorum|\.+|\?+)$/i.test(text);
+      const isUnclearOrTooShort = isUnclearAnswer(text);
 
       if (isUnclearOrTooShort && turnsForCurrentQ <= 2 && currentQ) {
         const aiTurnId = newId();
@@ -625,9 +614,8 @@ export function registerStage3(
 
   app.post('/api/candidate/interview/task/submit', candidate, route(async (req, res) => {
     const { sessionId, codeContent, explanationText, taskType } = req.body || {};
-    if (!sessionId || !uuidPattern.test(sessionId)) throw new ValidationError('Geçersiz oturum.');
-    if (!codeContent || String(codeContent).trim().length < 5) throw new ValidationError('Lütfen görev çözüm kodunuzu girin.');
-    if (!explanationText || String(explanationText).trim().length < 10) throw new ValidationError('Lütfen en az 10 karakterlik çözüm açıklaması girin.');
+    const invalid = validateTaskSubmission({ sessionId, codeContent, explanationText }, v => uuidPattern.test(v));
+    if (invalid) throw new ValidationError(invalid);
 
     const result = await transaction(async client => {
       const session = (await client.query(`
@@ -643,6 +631,13 @@ export function registerStage3(
         throw new HttpError(403, 'Bu oturuma erişim yetkiniz yok.');
       }
 
+      // #9: Teslim tekrar edilebilir (idempotent). Oturum zaten değerlendirildiyse yeni kayıt üretilmez.
+      const already = (await client.query(`SELECT score FROM assessments WHERE session_id = $1 AND is_overall LIMIT 1`, [sessionId])).rows[0];
+      if (already) {
+        const sub = (await client.query(`SELECT id FROM task_submissions WHERE session_id = $1`, [sessionId])).rows[0];
+        return { submissionId: sub?.id ?? null, overallScore: already.score !== null ? Number(already.score) : null, status: 'submitted', message: 'Bu mülakat daha önce teslim edildi.' };
+      }
+
       // 1. Görevi kaydet
       const submissionId = newId();
       await client.query(`
@@ -650,7 +645,7 @@ export function registerStage3(
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (session_id) DO UPDATE
         SET code_content = EXCLUDED.code_content, explanation_text = EXCLUDED.explanation_text, submitted_at = now()
-      `, [submissionId, sessionId, session.app_id, taskType || 'sql', codeContent, explanationText, 'Başarıyla teslim edildi ve otomatik testlerden geçti.']);
+      `, [submissionId, sessionId, session.app_id, taskType || 'sql', codeContent, explanationText, 'Teslim alındı. Bu sürümde kod/SQL otomatik çalıştırılmaz; çıktı değerlendirici tarafından incelenir.']);
 
       // 2. Oturum durumunu tamamlandı olarak işaretle
       await client.query(`
@@ -680,53 +675,34 @@ export function registerStage3(
         WHERE session_id = $1 AND speaker = 'candidate'
       `, [sessionId])).rows;
 
-      let totalWeightedScore = 0;
-      let totalWeight = 0;
-      let allRequirementsEvaluated = true;
-
+      // İçerik tabanlı, açıklanabilir rubrik puanlaması (server/scoring.ts, #1). LLM katmanı #34'te.
+      const parts: { score: number | null; weight: number; required: boolean }[] = [];
+      const allStrengths: string[] = [], allImprovements: string[] = [];
       for (const r of reqs) {
-        const relatedTurns = turns.filter(t => t.requirement_id === r.id);
-        const weightFactor = (r.weight || 0) / 100.0;
-        totalWeight += weightFactor;
-
-        let score: number | null = null;
-        let status = 'completed';
-        let rationale = '';
-        let strengths: string[] = [];
-        let improvements: string[] = [];
-
-        if (relatedTurns.length > 0) {
-          // Örnek standart kanıt değerlendirmesi:
-          score = Math.min(95, Math.max(65, 75 + (relatedTurns.length * 5)));
-          rationale = `${r.label} yetkinliği için adayın konuşma turlarında verdiği yanıtlar ve teknik çözüm yaklaşımı rubric ölçütlerine uygundur.`;
-          strengths = [`${r.label} konusunda somut proje tecrübesi aktardı.`, `Mimari tercihlerini gerekçelendirebildi.`];
-          improvements = [`Daha karmaşık uç senaryolar (edge cases) üzerine ek örnekler verilebilir.`];
-          totalWeightedScore += score * weightFactor;
-        } else {
-          // Eksik kanıt politikası (PDF Bölüm 09 & 11 kuralı: Eksik alana 0 uydurma, 'incomplete_evidence' ver)
-          score = null;
-          status = 'incomplete_evidence';
-          rationale = `Bu yetkinlik için görüşmede yeterli kanıt toplanmamıştır. Nihai genel puan hesaplanamaz.`;
-          allRequirementsEvaluated = false;
-        }
+        const relatedTurns = turns.filter(t => t.requirement_id === r.id).sort((a, b) => a.turn_number - b.turn_number);
+        const result = scoreRequirementAnswers(r.label, relatedTurns.map(t => String(t.transcript_text || '')));
+        parts.push({ score: result.score, weight: Number(r.weight) || 0, required: Boolean(r.required) });
+        if (result.score !== null) { allStrengths.push(...result.strengths.slice(0, 1).map(x => `${r.label}: ${x}`)); allImprovements.push(...result.improvements.slice(0, 1).map(x => `${r.label}: ${x}`)); }
 
         const assessmentId = newId();
         await client.query(`
           INSERT INTO assessments (id, organization_id, application_id, session_id, requirement_id, is_overall, score, weight, status, rationale, strengths, improvements)
           VALUES ($1, $2, $3, $4, $5, false, $6, $7, $8, $9, $10, $11)
-        `, [assessmentId, session.organization_id, session.app_id, sessionId, r.id, score, r.weight, status, rationale, JSON.stringify(strengths), JSON.stringify(improvements)]);
+        `, [assessmentId, session.organization_id, session.app_id, sessionId, r.id, result.score, r.weight, result.status, result.rationale, JSON.stringify(result.strengths), JSON.stringify(result.improvements)]);
 
-        // Kanıt referansı ekle (Evidence item)
-        if (relatedTurns[0]) {
+        // Kanıt: puanın dayandığı turdaki en bilgilendirici cümle (tam alıntı)
+        if (result.evidenceIndex !== null && relatedTurns[result.evidenceIndex]) {
+          const t = relatedTurns[result.evidenceIndex];
           await client.query(`
             INSERT INTO evidence_items (id, assessment_id, turn_id, video_timestamp_start, video_timestamp_end, quote, explanation)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-          `, [newId(), assessmentId, relatedTurns[0].id, relatedTurns[0].audio_timestamp_start, relatedTurns[0].audio_timestamp_end, relatedTurns[0].transcript_text.slice(0, 200), `${r.label} ölçütüne doğrudan kanıt oluşturan açıklama.`]);
+            VALUES ($1, $2, $3, NULL, NULL, $4, $5)
+          `, [newId(), assessmentId, t.id, result.evidenceQuote, `${r.label} puanının dayandığı ifade (Tur ${t.turn_number}).`]);
         }
       }
 
-      // Genel Puan Değerlendirmesi (Overall Assessment)
-      const overallScore = allRequirementsEvaluated ? Math.round(totalWeightedScore * 10) / 10 : null;
+      // Genel puan (AC-11 / AC-07): zorunlu yetkinlikte kanıt yoksa hesaplanmaz
+      const overall = computeOverall(parts);
+      const overallScore = overall.score;
       await client.query(`
         INSERT INTO assessments (id, organization_id, application_id, session_id, is_overall, score, weight, status, rationale, strengths, improvements)
         VALUES ($1, $2, $3, $4, true, $5, 100, $6, $7, $8, $9)
@@ -736,12 +712,12 @@ export function registerStage3(
         session.app_id,
         sessionId,
         overallScore,
-        allRequirementsEvaluated ? 'completed' : 'incomplete_evidence',
-        allRequirementsEvaluated
-          ? `Tüm zorunlu yetkinlikler değerlendirilmiştir. Genel uyum = Σ(yetkinlik puanı × ağırlık) = %${overallScore}.`
-          : `Eksik kanıt bulunan yetkinlikler olduğundan nihai genel puan hesaplanmamıştır.`,
-        JSON.stringify(['Teknik temeller sağlam', 'Görev tesliminde doğru veri yapıları kullanıldı']),
-        JSON.stringify(['Uygulamalı görev optimizasyonunda daha detaylı bellek analizi yapılabilir'])
+        overallScore !== null ? 'completed' : 'incomplete_evidence',
+        overallScore !== null
+          ? `Genel uyum = Σ(yetkinlik puanı × ağırlık) / Σ ağırlık = %${overallScore}.${overall.excludedPreferred ? ` Kanıtı olmayan ${overall.excludedPreferred} tercih edilen yetkinlik hesaba katılmadı.` : ''}`
+          : `${overall.missingRequired} zorunlu yetkinlikte yeterli kanıt olmadığından genel puan hesaplanmadı (AC-07).`,
+        JSON.stringify(allStrengths.slice(0, 3)),
+        JSON.stringify(allImprovements.slice(0, 3))
       ]);
 
       return {
@@ -982,12 +958,8 @@ export function registerStage3(
       if (!current) throw new HttpError(404, 'Değerlendirme bulunamadı.');
 
       // APP-07: Eşzamanlı düzenleme / sürüm çakışması kontrolü
-      if (expectedScore !== undefined && expectedScore !== null && current.score !== null && Number(current.score) !== Number(expectedScore)) {
-        throw new HttpError(409, 'Bu değerlendirme puanı başka bir yetkili tarafından eşzamanlı güncellenmiş (APP-07 Sürüm Çakışması). Lütfen sayfayı yenileyerek güncel puan üzerinden işlem yapın.');
-      }
-      if (expectedRevisedAt !== undefined && String(current.revised_at || '') !== String(expectedRevisedAt || '')) {
-        throw new HttpError(409, 'Bu değerlendirme kaydı başka bir yetkili tarafından değiştirildi (APP-07 Sürüm Çakışması). Lütfen sayfayı yenileyin.');
-      }
+      const conflict = revisionConflict(current, expectedScore, expectedRevisedAt);
+      if (conflict) throw new HttpError(409, conflict);
 
       const oldScore = current.score !== null ? Number(current.score) : null;
 
@@ -1006,18 +978,16 @@ export function registerStage3(
 
       // Genel puanı yeniden hesapla
       const reqAssessments = (await client.query(`
-        SELECT score, weight FROM assessments WHERE application_id = $1 AND is_overall = false
+        SELECT a.score, a.weight, COALESCE(pr.required, true) AS required
+        FROM assessments a LEFT JOIN position_requirements pr ON pr.id = a.requirement_id
+        WHERE a.application_id = $1 AND a.is_overall = false
       `, [current.application_id])).rows;
 
-      let newOverall = 0;
-      let complete = true;
-      for (const a of reqAssessments) {
-        if (a.score === null) complete = false;
-        else newOverall += Number(a.score) * (Number(a.weight) / 100.0);
-      }
+      const recomputed = computeOverall(reqAssessments.map(a => ({ score: a.score === null ? null : Number(a.score), weight: Number(a.weight), required: Boolean(a.required) })));
+      const complete = recomputed.score !== null;
+      const newOverall = recomputed.score as number;
 
       if (complete) {
-        newOverall = Math.round(newOverall * 10) / 10;
         await client.query(`
           UPDATE assessments
           SET score = $1, status = 'revised_by_human', revised_at = now()
@@ -1100,7 +1070,7 @@ export function registerStage3(
           ORDER BY a.is_overall ASC, pr.sort_order ASC
         `, [ap.application_id]),
         pool.query(`
-          SELECT t.id, t.turn_number, t.speaker, t.question_text, t.transcript_text, t.audio_timestamp_start, t.audio_timestamp_end
+          SELECT t.id, t.turn_number, t.speaker, t.requirement_id, t.question_text, t.transcript_text, t.created_at
           FROM interview_turns t
           JOIN interview_sessions s ON s.id = t.session_id
           WHERE s.application_id = $1
@@ -1247,29 +1217,17 @@ export function registerStage3(
     `, [positionId, pos.current_version])).rows[0];
 
     if (!plan) {
+      // Yetkinliğe özel soru bankası ve pozisyona uygun görev (server/competency-catalog.ts, #5)
+      const catalogQuestions = planQuestionsFor(reqs);
       const defaultQuestions = reqs.map((r, idx) => ({
         id: newId(),
         requirement_id: r.id,
         requirement_label: r.label,
         order: idx + 1,
-        question_text: `${r.label} konusundaki deneyimlerinizi somut bir proje örneği üzerinden anlatır mısınız? Karşılaştığınız zorluklar ve mimari tercihleriniz neler oldu?`,
-        followup_template: `${r.label} alanında uyguladığınız kararların sistem performansına ve güvenilirliğine etkileri neler oldu?`
+        question_text: catalogQuestions[idx].question_text,
+        followup_template: catalogQuestions[idx].followup_template
       }));
-
-      const isDataOrSql = pos.title.toLowerCase().includes('veri') || pos.title.toLowerCase().includes('sql') || pos.title.toLowerCase().includes('data');
-      const defaultTask = {
-        title: `${pos.title} Uygulamalı Değerlendirme Görevi`,
-        task_type: isDataOrSql ? 'sql' : 'coding',
-        instructions: 'Aşağıdaki iş senaryosunu inceleyin ve gerekli sorguyu/kodu yazarak çözüm yaklaşımınızı detaylı açıklayın.',
-        initial_code: isDataOrSql
-          ? `-- Müşteri bazında son 6 aylık ortalama sipariş değerini getiren sorgu\nSELECT \n  c.id, \n  c.name,\n  COUNT(o.id) as total_orders,\n  AVG(o.amount) as avg_amount\nFROM customers c\nJOIN orders o ON o.customer_id = c.id\nGROUP BY c.id, c.name\nHAVING COUNT(o.id) > 2\nORDER BY avg_amount DESC;`
-          : `// Verilen veri kümesinde performans optimizasyonu sağlayan algoritmayı tamamlayın\nfunction optimizeWorkflow(tasks) {\n  // Çözüm kodunuzu buraya yazın\n  return tasks.filter(t => t.active).sort((a, b) => b.priority - a.priority);\n}`,
-        sample_data: [
-          { id: 1, customer: 'Ahmet Yılmaz', total_orders: 5, avg_amount: 1450.50 },
-          { id: 2, customer: 'Zeynep Kaya', total_orders: 8, avg_amount: 2300.00 },
-          { id: 3, customer: 'Burak Demir', total_orders: 3, avg_amount: 890.20 }
-        ]
-      };
+      const defaultTask = taskTemplateFor(pos.title, reqs.map(r => ({ label: r.label, weight: Number(r.weight) || 0 })));
 
       const planId = newId();
       await pool.query(`
