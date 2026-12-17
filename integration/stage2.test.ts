@@ -5,6 +5,7 @@ import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createServer} from 'node:net';
 import {randomBytes} from 'node:crypto';
 import pg from 'pg';
+import { buildPdf } from '../server/simple-pdf.ts';
 
 const root=process.cwd(),source=process.env.DATABASE_URL;
 if(!source)throw new Error('DATABASE_URL gerekli.');
@@ -48,13 +49,14 @@ test('pozisyon sürümleri, başvuru, özel CV ve süreli davet',async()=>{
       const appBResponse=await json(base,'/api/company/applications',b,{positionId:posB,fullName:'B Şirketindeki Ad',email:'ortak@ornek.test'});const appB=(await appBResponse.json()).id as string;
       assert.equal((await fetch(base+`/api/company/applications/${appA}`,{headers:{cookie:b.cookie}})).status,404);
       const bDetail=await (await fetch(base+`/api/company/applications/${appB}`,{headers:{cookie:b.cookie}})).json();assert.equal(bDetail.candidate_name,'B Şirketindeki Ad');
-      const pdf=Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+      // Çok katmanlı CV doğrulamasından geçen gerçek bir özgeçmiş PDF'i (minimal boş PDF artık reddedilir)
+      const pdf=new Uint8Array(buildPdf('Deniz Test - Ozgecmis',['Yazilim Gelistirici','deniz.test@ornek.test | +90 555 000 00 00','## Deneyim','Ornek Teknoloji A.S. - Backend Gelistirici (2021-2024)','- TypeScript ve Node.js ile REST API gelistirdim.','- PostgreSQL SQL sorgularini optimize ettim.','## Egitim','Bilgisayar Muhendisligi, Lisans (2017-2021)','## Beceriler','TypeScript, SQL, Git, Docker','## Projeler','Siparis takip platformu: Node.js ve PostgreSQL']));
       async function upload(auth:{cookie:string;csrf:string},appId:string,blob:Blob,name:string){const form=new FormData();form.set('file',blob,name);return fetch(base+`/api/company/applications/${appId}/cv`,{method:'POST',headers:{cookie:auth.cookie,'x-csrf-token':auth.csrf},body:form});}
       assert.equal((await upload(a,appA,new Blob(['plain text'],{type:'text/plain'}),'bad.txt')).status,400);
       assert.equal((await upload(a,appA,new Blob([Buffer.alloc(5_000_001)],{type:'application/pdf'}),'large.pdf')).status,413);
       assert.equal((await upload(a,appA,new Blob([pdf],{type:'application/pdf'}),'candidate.pdf')).status,201);
       assert.equal((await upload(a,appA,new Blob([pdf],{type:'application/pdf'}),'candidate.pdf')).status,409);
-      const ownCv=await fetch(base+`/api/company/applications/${appA}/cv`,{headers:{cookie:a.cookie}});assert.equal(ownCv.status,200);assert.deepEqual(Buffer.from(await ownCv.arrayBuffer()),pdf);
+      const ownCv=await fetch(base+`/api/company/applications/${appA}/cv`,{headers:{cookie:a.cookie}});assert.equal(ownCv.status,200);assert.deepEqual(Buffer.from(await ownCv.arrayBuffer()),Buffer.from(pdf));
       assert.equal((await fetch(base+`/api/company/applications/${appA}/cv`,{headers:{cookie:b.cookie}})).status,404);
       assert.equal((await fetch(base+`/api/company/applications/${appA}/cv`)).status,401);
       const expiresAt=new Date(Date.now()+24*60*60*1000).toISOString();

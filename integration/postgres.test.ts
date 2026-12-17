@@ -33,7 +33,7 @@ test('PostgreSQL üzerinde giriş, izolasyon, rol ve aday kodu',async()=>{
   await admin.connect();
   try{
     await admin.query(`CREATE DATABASE ${dbName}`);
-    const env={...process.env,DATABASE_URL:testUrl.toString(),NODE_ENV:'development',MAIL_MODE:'test',APP_PUBLIC_URL:'http://127.0.0.1:5173',API_PORT:String(await port()),SETUP_PASSWORD:'yalniz-test-icin-guclu-sifre'};
+    const env={...process.env,CODE_RATE_LIMIT_RELAXED:'',DATABASE_URL:testUrl.toString(),NODE_ENV:'development',MAIL_MODE:'test',APP_PUBLIC_URL:'http://127.0.0.1:5173',API_PORT:String(await port()),SETUP_PASSWORD:'yalniz-test-icin-guclu-sifre'};
     await command(['server/migrate.ts'],env);
     const outA=await command(['server/setup.ts','company','Şirket A','admin-a@ornek.test'],env);
     const outB=await command(['server/setup.ts','company','Şirket B','admin-b@ornek.test'],env);
@@ -42,6 +42,18 @@ test('PostgreSQL üzerinde giriş, izolasyon, rol ve aday kodu',async()=>{
     api=await startApi(env);
     async function login(email:string){const anon=await fresh(api!.base);const result=await post(api!.base,'/api/company/login',anon,{email,password:env.SETUP_PASSWORD});assert.equal(result.status,200);const next=await fetch(api!.base+'/api/session',{headers:{cookie:cookie(result)}});return {cookie:cookie(result),csrf:(await next.json()).csrf as string};}
     const a=await login('admin-a@ornek.test'),b=await login('admin-b@ornek.test');
+    // B10 / #17 / #81: Ekip listesi şemayla uyumlu (500 değil); yeni üyeye sabit şifre verilmez, tek kullanımlık bağlantı üretilir.
+    const team=await fetch(api.base+'/api/company/team',{headers:{cookie:a.cookie}});assert.equal(team.status,200);assert.equal((await team.json()).members.length,1);
+    const invited=await post(api.base,'/api/company/team',a,{email:'yeni-uye@ornek.test',role:'reviewer',password:'Assessora123!'});assert.equal(invited.status,201);
+    const invitedBody=await invited.json();assert.equal(invitedBody.invited,true);assert.match(invitedBody.setupUrl,/\/sirket\/sifre-sifirla\/[0-9a-f-]{36}\/[a-f0-9]{64}$/);
+    assert.equal((await post(api.base,'/api/company/login',await fresh(api.base),{email:'yeni-uye@ornek.test',password:'Assessora123!'})).status,401);
+    const [,setupId,setupToken]=/sifre-sifirla\/([^/]+)\/([a-f0-9]{64})$/.exec(invitedBody.setupUrl)!;
+    assert.equal((await post(api.base,'/api/company/password-reset/complete',await fresh(api.base),{id:setupId,token:setupToken,password:'Uye-Sifresi-2026!'})).status,200);
+    assert.equal((await post(api.base,'/api/company/login',await fresh(api.base),{email:'yeni-uye@ornek.test',password:'Uye-Sifresi-2026!'})).status,200);
+    // #14: Kayıtsız e-posta ile kod istemek aday, başvuru veya davet oluşturmaz.
+    assert.equal((await post(api.base,'/api/candidate/code/request',await fresh(api.base),{email:'hic-kayitli-degil@ornek.test'})).status,200);
+    assert.equal((await db.query("SELECT count(*)::int n FROM candidates WHERE email='hic-kayitli-degil@ornek.test'")).rows[0].n,0,'#14: kayıtsız e-posta aday kaydı oluşturmamalı');
+    assert.equal((await db.query("SELECT count(*)::int n FROM applications")).rows[0].n,0,'#14: otomatik başvuru oluşturulmamalı');
     const create=await post(api.base,'/api/company/positions',a,{title:'Yazılım geliştirici',description:'Web uygulamaları geliştirme ve bakım.',requirements:[{label:'TypeScript',weight:100,required:true}]});
     assert.equal(create.status,201);const positionA=(await create.json()).id as string;
     const invalidWeight=await post(api.base,'/api/company/positions',a,{title:'Yanlış ağırlık',description:'Yeterli uzunlukta iş tanımı.',requirements:[{label:'SQL',weight:90,required:true}]});

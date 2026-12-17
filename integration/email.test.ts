@@ -60,7 +60,8 @@ test('kalıcı e-posta işi: başarısızlık, tekrar deneme ve belirsiz sonuç'
       assert.equal((await post(base,`/api/company/invitations/${invitationId}/send`,await sessionWithCookie(base,auth.cookie),{})).status,200);
       assert.equal((await db.query('SELECT attempt_count FROM email_jobs WHERE invitation_id=$1',[invitationId])).rows[0].attempt_count,2);
       await stop(server.child);server=undefined;
-      server=await start({...baseEnv,MAIL_MODE:'smtp',MAIL_TEST_FAIL:'',SMTP_HOST:'127.0.0.1',SMTP_PORT:'1',SMTP_USER:'test',SMTP_PASSWORD:'test-only',MAIL_FROM:'test@ornek.test',API_PORT:String(await port())});base=server.base;
+      // SMTP modunda davet bağlantısı dışarıdan erişilebilir HTTPS gerektirir; yerel olmayan http adresi reddedilir (503).
+      server=await start({...baseEnv,MAIL_MODE:'smtp',MAIL_TEST_FAIL:'',SMTP_HOST:'127.0.0.1',SMTP_PORT:'1',SMTP_USER:'test',SMTP_PASSWORD:'test-only',MAIL_FROM:'test@ornek.test',APP_PUBLIC_URL:'http://ornek.test',API_PORT:String(await port())});base=server.base;
       const smtpAnon=await session(base);
       const smtpRequest=await post(base,'/api/candidate/code/request',smtpAnon,{email:'email-aday@ornek.test'});
       assert.equal(smtpRequest.status,200);const smtpBody=await smtpRequest.json();assert.equal(smtpBody.developmentCode,undefined);assert.match(smtpBody.message,/uygun bir kayıt varsa/);

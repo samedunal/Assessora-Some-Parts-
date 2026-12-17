@@ -3,7 +3,8 @@ import type pg from 'pg';
 import { pool, transaction } from './db.ts';
 import { newId } from './security.ts';
 import { invitationHash } from './invitation.ts';
-import { analyzeCvContent } from './cv-analysis.ts';
+import { analyzeCvContent, extractTextFromPdf } from './cv-analysis.ts';
+import { asciiTr, buildPdf } from './simple-pdf.ts';
 
 // Sunum demosu için seed-pdf-demo.ts verisini tamamlar ve zenginleştirir.
 // Tekrar çalıştırılabilir: eksik olanı ekler, var olanı çoğaltmaz.
@@ -11,35 +12,6 @@ import { analyzeCvContent } from './cv-analysis.ts';
 
 type Client = pg.PoolClient;
 type Req = { id: string; label: string; required: boolean; weight: number };
-
-// ---------------------------------------------------------------- PDF üretimi
-const asciiTr = (t: string) => t.replace(/ğ/g, 'g').replace(/Ğ/g, 'G').replace(/ş/g, 's').replace(/Ş/g, 'S').replace(/ı/g, 'i').replace(/İ/g, 'I');
-const pdfEscape = (t: string) => asciiTr(t).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-
-/** Tek sayfalık, metin içeren geçerli bir PDF üretir (WinAnsi, Helvetica). */
-function buildPdf(title: string, lines: string[]): Buffer {
-  let stream = `BT /F2 18 Tf 50 790 Td (${pdfEscape(title)}) Tj ET\nBT /F1 10.5 Tf 50 762 Td 15 TL\n`;
-  for (const line of lines) {
-    if (line.startsWith('## ')) stream += `/F2 12 Tf (${pdfEscape(line.slice(3))}) Tj T* /F1 10.5 Tf\n`;
-    else stream += `(${pdfEscape(line)}) Tj T*\n`;
-  }
-  stream += 'ET';
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
-    `<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`
-  ];
-  let out = '%PDF-1.4\n';
-  const offsets: number[] = [];
-  objects.forEach((o, i) => { offsets.push(Buffer.byteLength(out, 'latin1')); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
-  const xref = Buffer.byteLength(out, 'latin1');
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` + offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, 'latin1');
-}
 
 // ---------------------------------------------------------------- yardımcılar
 async function requirementsOf(client: Client, positionId: string): Promise<Req[]> {
@@ -398,6 +370,33 @@ export async function seedRichDemo() {
         + make_interval(secs => (t.turn_number - 1) * GREATEST(s.duration_seconds, 600)::numeric / GREATEST(c.n, 1) + CASE WHEN t.speaker = 'ai' THEN 0 ELSE 25 END)
       FROM interview_sessions s, LATERAL (SELECT count(*)::int AS n FROM interview_turns WHERE session_id = s.id) c
       WHERE t.session_id = s.id AND s.organization_id = $1 AND s.started_at IS NOT NULL`, [orgId]);
+
+    // Mülakata girmiş her adayın bir daveti olmalı (davet → mülakat akışı).
+    const noInvite = (await client.query<{ application_id: string; position_id: string; position_version: number; started_at: Date }>(`
+      SELECT a.id AS application_id, a.position_id, a.position_version, s.started_at FROM applications a
+      JOIN interview_sessions s ON s.application_id = a.id
+      WHERE a.organization_id = $1 AND s.started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM invitations i WHERE i.application_id = a.id)`, [orgId])).rows;
+    for (const r of noInvite) {
+      const invId = newId();
+      await client.query(`INSERT INTO invitations (id, organization_id, application_id, position_id, position_version, token_hash, estimated_minutes, expires_at, created_by_user_id, status, delivery_status, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, 45, $7::timestamptz + interval '6 days', $8, 'prepared', 'accepted', $7::timestamptz - interval '26 hours')`,
+        [invId, orgId, r.application_id, r.position_id, r.position_version, invitationHash(invId), r.started_at, recruiter]);
+    }
+
+    // Tüm CV analizleri, saklanan PDF'ten güncel analiz motoruyla yeniden üretilir (elle yazılmış sonuç yok).
+    const cvs = (await client.query<{ application_id: string; position_id: string; position_version: number; title: string; content: Buffer; uploaded_at: Date }>(`
+      SELECT a.id AS application_id, a.position_id, a.position_version, pv.title, cv.content, cv.uploaded_at FROM cv_documents cv
+      JOIN applications a ON a.id = cv.application_id
+      JOIN position_versions pv ON pv.position_id = a.position_id AND pv.version_no = a.position_version
+      WHERE a.organization_id = $1`, [orgId])).rows;
+    for (const cv of cvs) {
+      const reqs = (await client.query<Req>(`SELECT id, label, required, weight FROM position_requirements WHERE position_id = $1 AND version_no = $2 ORDER BY sort_order`, [cv.position_id, cv.position_version])).rows;
+      const { text } = await extractTextFromPdf(cv.content);
+      const analysis = await analyzeCvContent(text, reqs, cv.title);
+      await client.query(`UPDATE cv_analyses SET match_status = $2, summary = $3, criteria_matches = $4, extracted_projects = $5, extracted_skills = $6, limitations = $7,
+          analyzed_at = $8::timestamptz + interval '4 minutes' WHERE application_id = $1`,
+        [cv.application_id, analysis.match_status, analysis.summary, JSON.stringify(analysis.criteria_matches), JSON.stringify(analysis.extracted_projects), JSON.stringify(analysis.extracted_skills), analysis.limitations, cv.uploaded_at]);
+    }
 
     // ---------- 6) İnsan revizyonu örneği (APP-05): değerlendirici, Zeynep Aksoy'un en düşük yetkinlik puanını gerekçesiyle düzeltir
     const reviewer = (await client.query<{ id: string }>("SELECT id FROM users WHERE lower(email) = 'degerlendirici@atlasteknoloji.com'")).rows[0]?.id || admin;
