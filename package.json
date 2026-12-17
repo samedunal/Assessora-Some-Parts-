@@ -14,10 +14,12 @@
     "import:sqlite": "tsx server/import-sqlite.ts",
     "seed:demo": "tsx server/seed-pdf-demo.ts && tsx server/seed-demo-zengin.ts",
     "test": "tsx --test server/*.test.ts",
-    "test:integration": "tsx --test integration/postgres.test.ts integration/stage2.test.ts integration/email.test.ts",
-    "test:browser": "tsx --test integration/browser.test.ts"
+    "test:integration": "tsx --test integration/postgres.test.ts integration/stage2.test.ts integration/email.test.ts integration/trust.test.ts",
+    "test:browser": "tsx --test integration/browser.test.ts",
+    "demo:cvs": "tsx server/demo-cvs.ts"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
     "multer": "^2.5.0",

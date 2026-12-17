@@ -1,3 +1,4 @@
+import { DEFAULT_SQL_REFERENCE } from './sql-task.ts';
 // Yetkinlik kataloğu: rol şablonları, yetkinliğe özel soru bankası, iş ilanından yetkinlik önerisi
 // ve pozisyona uygun uygulamalı görev şablonu. Kural tabanlıdır ve deterministiktir; LLM katmanı
 // geldiğinde (#27, #32) aynı çıktı şemasını üreten bir adaptörle değiştirilebilir.
@@ -244,7 +245,7 @@ export function planQuestionsFor(requirements: { label: string }[]): PlanQuestio
   });
 }
 
-export type TaskTemplate = { title: string; task_type: 'sql' | 'coding' | 'case_study'; instructions: string; initial_code: string; sample_data: unknown[] };
+export type TaskTemplate = { title: string; task_type: 'sql' | 'coding' | 'case_study'; instructions: string; initial_code: string; sample_data: unknown[]; reference_sql?: string };
 
 /** Pozisyonun ağırlıklı yetkinlik dağılımına göre görev türü ve başlangıç şablonu (çözüm içermez). */
 export function taskTemplateFor(title: string, requirements: { label: string; weight: number }[]): TaskTemplate {
@@ -256,6 +257,7 @@ export function taskTemplateFor(title: string, requirements: { label: string; we
     title: `${title} — SQL Analiz Görevi`, task_type: 'sql',
     instructions: 'customers ve orders tablolarını kullanarak son 6 ayda en az 3 sipariş veren müşterilerin toplam ve ortalama sipariş tutarını, ortalamaya göre azalan sırada listeleyen sorguyu yazın. Ardından sorgunun büyük veride hızlı çalışması için hangi indeksleri önereceğinizi açıklayın.',
     initial_code: '-- customers(id, name, city)\n-- orders(id, customer_id, amount, created_at)\nSELECT\n  -- sorgunuzu yazın\n;',
+    reference_sql: DEFAULT_SQL_REFERENCE,
     sample_data: [
       { id: 1, name: 'Müşteri A', city: 'İstanbul' },
       { id: 2, name: 'Müşteri B', city: 'Ankara' },
@@ -384,3 +386,32 @@ export const POSITION_TEMPLATES: PositionTemplate[] = [
     ]
   }
 ];
+
+/** Adaya geri bildirimde gösterilecek, yetkinliğe özgü gelişim önerileri (#72). */
+const GROWTH_TIPS: Record<string, string[]> = {
+  'sql': ['EXPLAIN ANALYZE çıktısını okuyarak bir sorguyu adım adım hızlandırma alıştırması yapın.', 'Pencere fonksiyonları (ROW_NUMBER, SUM OVER) ve bileşik indeks sütun sırası üzerine pratik yapın.'],
+  'python-data': ['Pandas’ta vektörel işlemler ve veri tipi optimizasyonu ile bellek kullanımını ölçün.', 'Analizlerinizi tekrar üretilebilir not defterleri ve testli fonksiyonlar hâlinde düzenleyin.'],
+  'bi': ['Bir panoyu tek bir iş sorusuna göre sadeleştirin; her grafiğin hangi kararı desteklediğini yazın.', 'KPI tanımlarını (pay/payda, zaman aralığı) belgeleyerek tutarlılık sağlayın.'],
+  'ml': ['Model seçimini bir taban çizgisiyle (baseline) kıyaslayarak gerekçelendirin.', 'Veri sızıntısı ve sınıf dengesizliği için doğrulama stratejinizi açıkça anlatın.'],
+  'node': ['Hata yönetimi, zaman aşımı ve yeniden deneme desenlerini küçük bir serviste uygulayın.', 'TypeScript’te tip daraltma ve şema doğrulamasını (ör. Zod) API sınırlarında kullanın.'],
+  'java': ['Spring Boot’ta katmanlı mimari ve işlem (transaction) sınırları üzerine örnek proje yapın.', 'JVM bellek ve GC davranışını basit bir profil çıkarma ile gözlemleyin.'],
+  'dotnet': ['ASP.NET Core’da bağımlılık enjeksiyonu ve ara katman (middleware) sırasını pekiştirin.', 'EF Core sorgularının ürettiği SQL’i inceleyerek N+1 problemini giderin.'],
+  'frontend': ['Bir bileşeni erişilebilirlik (klavye, ekran okuyucu) açısından denetleyin.', 'Render performansını React Profiler ile ölçüp gereksiz yeniden çizimleri azaltın.'],
+  'mobile': ['Çevrimdışı senaryo ve ağ hatalarında kullanıcı deneyimini tasarlayın.', 'Uygulama açılış süresi ve bellek kullanımını ölçüp iyileştirin.'],
+  'system-design': ['Bir sistemi tasarlarken önce gereksinimleri ve yük tahminini sayılarla yazın.', 'Önbellek, kuyruk ve veritabanı ölçekleme seçeneklerinin ödünleşimlerini karşılaştırın.'],
+  'devops': ['Bir projeye otomatik test ve dağıtım içeren CI/CD hattı kurun.', 'Gözlemlenebilirlik için log, metrik ve iz (trace) ayrımını bir örnekte uygulayın.'],
+  'security': ['OWASP Top 10 maddelerini kendi kodunuzda tek tek kontrol edin.', 'Kimlik doğrulama ve yetkilendirme akışlarını tehdit modeliyle gözden geçirin.'],
+  'testing': ['Kenar durumları önceden listeleyip testleri bunlardan türetin.', 'Birim, entegrasyon ve uçtan uca testlerin dengesini bir projede planlayın.'],
+  'problem-solving': ['Cevaplarınızı “durum – yaptığım – sonuç – öğrendiğim” yapısında kurgulayın.', 'Hipotez kurup veriyle doğrulama adımlarını açıkça sıralayın.'],
+  'product': ['Bir özelliği problem tanımı, başarı metriği ve önceliklendirme gerekçesiyle anlatın.', 'Kullanıcı araştırması bulgularını yol haritası kararlarına bağlayın.'],
+  'data-driven': ['Bir kararı hangi metriğe ve hangi eşik değerine göre aldığınızı somutlaştırın.', 'A/B testinde örneklem büyüklüğü ve anlamlılık kavramlarını pekiştirin.'],
+  'communication': ['Teknik bir konuyu teknik olmayan bir paydaşa iki dakikada anlatma alıştırması yapın.', 'Anlaşmazlık örneklerinde kendi rolünüzü ve sonucu net ifade edin.'],
+  'agile': ['Sprint hedefi, kapsam değişikliği ve risk yönetimi örneklerinizi somut sayılarla anlatın.', 'Retrospektif çıktılarının hangi süreç değişikliğine dönüştüğünü gösterin.'],
+  'leadership': ['Ekip üyesinin gelişimini nasıl desteklediğinize dair ölçülebilir bir örnek hazırlayın.', 'Zor bir kararı hangi bilgilerle ve kimlerle birlikte aldığınızı anlatın.'],
+  'sales': ['Müşteri ihtiyacını keşif soruları ve sonuç metrikleriyle anlatma pratiği yapın.', 'Kaybedilen bir fırsattan çıkardığınız dersi somutlaştırın.']
+};
+
+export function growthTipsFor(label: string): string[] {
+  const entry = matchCompetency(label);
+  return entry ? GROWTH_TIPS[entry.key] || [] : ['Bu yetkinlikteki deneyiminizi somut bir örnek, kendi rolünüz ve ölçülebilir sonuçla anlatmaya çalışın.'];
+}

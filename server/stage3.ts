@@ -9,6 +9,15 @@ import { extractTextFromPdf, analyzeCvContent } from './cv-analysis.ts';
 import { planQuestionsFor, taskTemplateFor } from './competency-catalog.ts';
 import { computeOverall, invitationAccessError, isUnclearAnswer, revisionConflict, scoreRequirementAnswers, validateTaskSubmission } from './scoring.ts';
 import type { Membership } from './types.ts';
+import { runSqlTask, sqlOutcomeText } from './sql-runner.ts';
+import { SQL_TASK_SCHEMA_NOTE } from './sql-task.ts';
+
+/** Adaya giden görev şablonundan şirkete özel alanları (beklenen çözüm) çıkarır. */
+function candidateTaskView(t: any) {
+  if (!t || typeof t !== 'object') return {};
+  const { reference_sql: _hidden, ...rest } = t;
+  return rest;
+}
 
 const param = (val: string | string[] | undefined): string => (typeof val === 'string' ? val : Array.isArray(val) ? val[0] || '' : '');
 
@@ -333,7 +342,7 @@ export function registerStage3(
       return {
         session,
         questions: plan?.questions || [],
-        task_template: plan?.task_template || {},
+        task_template: candidateTaskView(plan?.task_template),
         turns,
         submission: submission || null
       };
@@ -587,26 +596,19 @@ export function registerStage3(
   app.post('/api/candidate/interview/task/execute', candidate, route(async (req, res) => {
     const { code, taskType } = req.body || {};
     const codeContent = String(code || '').trim();
+    // #2: Yalnız adayın kendi, devam eden mülakat oturumunda (soru veya görev adımında) çalıştırılabilir.
+    const active = (await pool.query(`SELECT 1 FROM interview_sessions WHERE candidate_id = $1 AND status = 'in_progress' AND current_step IN ('interview', 'task') LIMIT 1`, [req.session.actor_id])).rows[0];
+    if (!active) throw new HttpError(409, 'Görev yalnız devam eden bir mülakat oturumunda çalıştırılabilir.');
 
-    // SQL / Kod simülasyonu
+    // SQL: izole, bellek içi PostgreSQL (PGlite) üzerinde gerçek yürütme (#2, #37).
+    // Adaya yalnız sorgu sonucu gösterilir; beklenen çözümle karşılaştırma şirket tarafında kalır.
     let output = '';
     if (taskType === 'sql') {
-      output = `✓ Sorgu başarıyla derlendi ve çalıştırıldı (3 satır etkilendi):\n` +
-               `------------------------------------------------------------------------\n` +
-               `id | customer      | total_orders | avg_amount\n` +
-               `------------------------------------------------------------------------\n` +
-               `2  | Zeynep Kaya   | 8            | 2300.00 TL\n` +
-               `1  | Ahmet Yılmaz  | 5            | 1450.50 TL\n` +
-               `3  | Burak Demir   | 3            | 890.20 TL\n` +
-               `------------------------------------------------------------------------\n` +
-               `Yürütme süresi: 12ms | Bellek: 4MB`;
+      output = sqlOutcomeText(await runSqlTask(codeContent), { showCheck: false });
+    } else if (taskType === 'coding') {
+      output = 'Kodunuz kaydedilmeye hazır. Bu sürümde JavaScript kodu güvenlik nedeniyle sunucuda çalıştırılmaz; teslimden sonra değerlendirici tarafından incelenir.';
     } else {
-      output = `✓ Kod başarıyla çalıştırıldı.\n` +
-               `Birim testleri (3/3 Başarılı):\n` +
-               `[PASS] Test 1: Aktif görevler filtrelendi.\n` +
-               `[PASS] Test 2: Öncelik sırasına göre sıralandı.\n` +
-               `[PASS] Test 3: Bellek ve zaman karmaşıklığı O(N log N) sınırında.\n` +
-               `Çıktı nesnesi: Array(3) [ {id: 2, priority: 10}, {id: 1, priority: 5}, ... ]`;
+      output = 'Vaka analizi metin olarak değerlendirilir; çalıştırılacak kod yoktur.';
     }
 
     res.json({ success: true, output });
@@ -616,6 +618,19 @@ export function registerStage3(
     const { sessionId, codeContent, explanationText, taskType } = req.body || {};
     const invalid = validateTaskSubmission({ sessionId, codeContent, explanationText }, v => uuidPattern.test(v));
     if (invalid) throw new ValidationError(invalid);
+
+    // SQL görevi teslimde gerçekten çalıştırılır ve planın beklenen çözümüyle karşılaştırılır (kilit dışında).
+    // Yürütme yapılmayan görev türlerinde çıktı alanı boş (NULL) kalır; sahte "başarılı" ifadesi yazılmaz.
+    let executionOutput: string | null = null;
+    if ((taskType || 'sql') === 'sql') {
+      const planRow = (await pool.query(`
+        SELECT ip.task_template FROM interview_sessions s JOIN applications a ON a.id = s.application_id
+        JOIN interview_plans ip ON ip.position_id = a.position_id AND ip.position_version = a.position_version
+        WHERE s.id = $1 AND s.candidate_id = $2 ORDER BY ip.created_at DESC LIMIT 1`, [sessionId, req.session.actor_id])).rows[0];
+      const reference = planRow?.task_template?.reference_sql || null;
+      executionOutput = sqlOutcomeText(await runSqlTask(String(codeContent), reference), { showCheck: true });
+      if (!reference) executionOutput += '\n\n(Planda beklenen çözüm tanımlı olmadığı için otomatik karşılaştırma yapılmadı.)';
+    }
 
     const result = await transaction(async client => {
       const session = (await client.query(`
@@ -644,8 +659,8 @@ export function registerStage3(
         INSERT INTO task_submissions (id, session_id, application_id, task_type, code_content, explanation_text, execution_output)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (session_id) DO UPDATE
-        SET code_content = EXCLUDED.code_content, explanation_text = EXCLUDED.explanation_text, submitted_at = now()
-      `, [submissionId, sessionId, session.app_id, taskType || 'sql', codeContent, explanationText, 'Teslim alındı. Bu sürümde kod/SQL otomatik çalıştırılmaz; çıktı değerlendirici tarafından incelenir.']);
+        SET code_content = EXCLUDED.code_content, explanation_text = EXCLUDED.explanation_text, execution_output = EXCLUDED.execution_output, submitted_at = now()
+      `, [submissionId, sessionId, session.app_id, taskType || 'sql', codeContent, explanationText, executionOutput]);
 
       // 2. Oturum durumunu tamamlandı olarak işaretle
       await client.query(`
@@ -802,6 +817,21 @@ export function registerStage3(
   // -------------------------------------------------------------
   // ŞİRKET: Mülakat Raporu & Kayıt Ekranı (B08)
   // -------------------------------------------------------------
+  // Şirket: SQL görevini izole ortamda çalıştır ve beklenen çözümle karşılaştır (B04 önizleme, B08 rapor).
+  app.post('/api/company/sql-task/run', company(), route(async (req, res) => {
+    const { sql, referenceSql, applicationId } = req.body || {};
+    if (typeof sql !== 'string' || !sql.trim()) throw new ValidationError('Çalıştırılacak sorgu gerekli.');
+    let reference: string | null = typeof referenceSql === 'string' && referenceSql.trim() ? referenceSql : null;
+    if (!reference && typeof applicationId === 'string' && uuidPattern.test(applicationId)) {
+      reference = (await pool.query(`
+        SELECT ip.task_template->>'reference_sql' AS ref FROM applications a
+        JOIN interview_plans ip ON ip.position_id = a.position_id AND ip.position_version = a.position_version
+        WHERE a.id = $1 AND a.organization_id = $2 ORDER BY ip.created_at DESC LIMIT 1`, [applicationId, req.session.organization_id])).rows[0]?.ref || null;
+    }
+    const outcome = await runSqlTask(sql, reference);
+    res.json({ ...outcome, schema_note: SQL_TASK_SCHEMA_NOTE, has_reference: Boolean(reference) });
+  }));
+
   app.get('/api/company/applications/:applicationId/report', company(), route(async (req, res) => {
     const applicationId = param(req.params.applicationId);
     if (!uuidPattern.test(applicationId)) throw new ValidationError('Geçersiz başvuru.');
@@ -810,7 +840,7 @@ export function registerStage3(
     const appInfo = (await pool.query(`
       SELECT a.id, a.candidate_name, a.status AS application_status, a.created_at,
              c.email AS candidate_email,
-             p.id AS position_id, p.title AS position_title, p.current_version AS position_version,
+             p.id AS position_id, p.title AS position_title, a.position_version,
              o.name AS organization_name,
              s.id AS session_id, s.status AS session_status, s.started_at, s.completed_at, s.duration_seconds, s.video_asset_url,
              cv.id IS NOT NULL AS has_cv, cv.original_filename AS cv_filename
@@ -920,11 +950,21 @@ export function registerStage3(
       ORDER BY al.created_at DESC LIMIT 30
     `, [orgId, applicationId])).rows;
 
+    const taskTemplate = (await pool.query(`
+      SELECT task_template FROM interview_plans WHERE position_id = $1 AND position_version = $2 ORDER BY created_at DESC LIMIT 1
+    `, [appInfo.position_id, appInfo.position_version])).rows[0]?.task_template || null;
+    const task = taskTemplate ? {
+      title: taskTemplate.title || '', task_type: taskTemplate.task_type || submission?.task_type || null,
+      instructions: taskTemplate.instructions || '', has_reference: Boolean(taskTemplate.reference_sql),
+      schema_note: (taskTemplate.task_type || submission?.task_type) === 'sql' ? SQL_TASK_SCHEMA_NOTE : null
+    } : null;
+
     res.json({
       application: appInfo,
       requirements: reqs,
       turns,
       submission,
+      task,
       assessments: detailedAssessments,
       coverage: coverageRecords,
       cv_analysis: cvAnalysis,
@@ -1510,7 +1550,8 @@ export function registerStage3(
   app.get('/api/company/settings', company(), route(async (req, res) => {
     const orgId = req.session.organization_id!;
     const { rows } = await pool.query(`
-      SELECT recording_retention_days, appeal_window_days, invite_mode, allow_candidate_audio_download, candidate_privacy_restricted, feedback_contact_email, updated_at
+      SELECT recording_retention_days, appeal_window_days, invite_mode, allow_candidate_audio_download, candidate_privacy_restricted, feedback_contact_email,
+             candidate_feedback_mode, blind_review, updated_at
       FROM organization_settings
       WHERE organization_id = $1
     `, [orgId]);
@@ -1521,7 +1562,9 @@ export function registerStage3(
       invite_mode: 'manual',
       allow_candidate_audio_download: false,
       candidate_privacy_restricted: true,
-      feedback_contact_email: ''
+      feedback_contact_email: '',
+      candidate_feedback_mode: 'bands',
+      blind_review: 'off'
     };
 
     res.json({ settings });
@@ -1529,7 +1572,9 @@ export function registerStage3(
 
   app.put('/api/company/settings', company(['admin']), route(async (req, res) => {
     const orgId = req.session.organization_id!;
-    const { recordingRetentionDays, appealWindowDays, inviteMode, allowCandidateAudioDownload, candidatePrivacyRestricted, feedbackContactEmail } = req.body || {};
+    const { recordingRetentionDays, appealWindowDays, inviteMode, allowCandidateAudioDownload, candidatePrivacyRestricted, feedbackContactEmail, candidateFeedbackMode, blindReview } = req.body || {};
+    const feedbackMode = ['off', 'bands', 'scores'].includes(candidateFeedbackMode) ? candidateFeedbackMode : 'bands';
+    const blind = ['off', 'reviewers', 'all'].includes(blindReview) ? blindReview : 'off';
 
     const retention = Math.max(7, Math.min(365, parseInt(String(recordingRetentionDays || 90), 10)));
     const appealWindow = Math.max(3, Math.min(60, parseInt(String(appealWindowDays || 14), 10)));
@@ -1537,8 +1582,8 @@ export function registerStage3(
     const privacy = candidatePrivacyRestricted !== undefined ? Boolean(candidatePrivacyRestricted) : true;
 
     await pool.query(`
-      INSERT INTO organization_settings (organization_id, recording_retention_days, appeal_window_days, invite_mode, allow_candidate_audio_download, candidate_privacy_restricted, feedback_contact_email, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+      INSERT INTO organization_settings (organization_id, recording_retention_days, appeal_window_days, invite_mode, allow_candidate_audio_download, candidate_privacy_restricted, feedback_contact_email, candidate_feedback_mode, blind_review, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
       ON CONFLICT (organization_id) DO UPDATE
       SET recording_retention_days = EXCLUDED.recording_retention_days,
           appeal_window_days = EXCLUDED.appeal_window_days,
@@ -1546,13 +1591,15 @@ export function registerStage3(
           allow_candidate_audio_download = EXCLUDED.allow_candidate_audio_download,
           candidate_privacy_restricted = EXCLUDED.candidate_privacy_restricted,
           feedback_contact_email = EXCLUDED.feedback_contact_email,
+          candidate_feedback_mode = EXCLUDED.candidate_feedback_mode,
+          blind_review = EXCLUDED.blind_review,
           updated_at = now()
-    `, [orgId, retention, appealWindow, mode, Boolean(allowCandidateAudioDownload), privacy, String(feedbackContactEmail || '').trim() || null]);
+    `, [orgId, retention, appealWindow, mode, Boolean(allowCandidateAudioDownload), privacy, String(feedbackContactEmail || '').trim() || null, feedbackMode, blind]);
 
     await pool.query(`
       INSERT INTO audit_logs (id, organization_id, user_id, action, entity_type, entity_id, new_values, rationale)
       VALUES ($1, $2, $3, 'settings_updated', 'organization', $4, $5, $6)
-    `, [newId(), orgId, req.session.actor_id, orgId, JSON.stringify({ retention, appealWindow, mode, privacy }), 'Kayıt saklama ve genel şirket politikası güncellendi.']);
+    `, [newId(), orgId, req.session.actor_id, orgId, JSON.stringify({ retention, appealWindow, mode, privacy, feedbackMode, blind }), 'Kayıt saklama ve genel şirket politikası güncellendi.']);
 
     res.json({ ok: true, message: 'Şirket ayarları başarıyla güncellendi.' });
   }));
